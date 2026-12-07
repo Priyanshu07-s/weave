@@ -28,10 +28,11 @@ class Board {
     // Generate a unique client ID for this browser session
     this.clientId = `client-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-    // Configure UndoManager to track only local changes
+    // Configure UndoManager to track only local changes on the entire document
     // We use the clientId as the origin for local transactions
     // Remote changes from Hocuspocus will have a different origin (or null)
-    this.undoManager = new Y.UndoManager(this.objectsMap, {
+    // Tracking the whole doc captures nested Y.Map field changes too
+    this.undoManager = new Y.UndoManager(this.doc, {
       trackedOrigins: new Set([this.clientId]),
       captureTimeout: 500,
     });

@@ -437,6 +437,8 @@ describe('Server Persistence Logic', () => {
         const obj1 = objects1.get('real-obj') as StickyNote | undefined;
         expect(obj1?.text).toBe('Edited by Provider 2');
       } finally {
+        provider1.disconnect();
+        provider2.disconnect();
         provider1.destroy();
         provider2.destroy();
         doc1.destroy();

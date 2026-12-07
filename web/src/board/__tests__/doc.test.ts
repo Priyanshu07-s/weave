@@ -355,4 +355,368 @@ describe('Board Manager', () => {
       expect(board2.undoManager.canUndo()).toBe(false);
     });
   });
+
+  describe('resize gesture', () => {
+    it('should resize an object (simulating drag-resize gesture)', () => {
+      const board = getBoard('test-resize-1');
+      const id = board.addObject({
+        type: 'sticky',
+        x: 100,
+        y: 100,
+        w: 200,
+        h: 200,
+        color: '#FFF9B0',
+        zIndex: 1,
+        createdBy: 'user1',
+        text: 'Resize me',
+      });
+
+      // Simulate beginGesture
+      board.beginGesture();
+
+      // Multiple intermediate resize updates (like during drag)
+      board.updateDuringGesture(id, { w: 250, h: 250 });
+      board.updateDuringGesture(id, { w: 300, h: 300 });
+      board.updateDuringGesture(id, { w: 350, h: 350 });
+
+      // End gesture - all updates applied in single transaction
+      board.endGesture();
+
+      const obj = board.getAllObjects().find(o => o.id === id);
+      expect(obj).toBeDefined();
+      expect(obj!.w).toBe(350);
+      expect(obj!.h).toBe(350);
+    });
+
+    it('should create single undo step for resize gesture', async () => {
+      const board = getBoard('test-resize-undo-1');
+      const id = board.addObject({
+        type: 'sticky',
+        x: 100,
+        y: 100,
+        w: 200,
+        h: 200,
+        color: '#FFF9B0',
+        zIndex: 1,
+        createdBy: 'user1',
+        text: 'Resize me',
+      });
+
+      // Wait for creation to be captured (captureTimeout = 500ms)
+      await new Promise(r => setTimeout(r, 600));
+
+      // Simulate resize gesture with multiple updates
+      board.beginGesture();
+      board.updateDuringGesture(id, { w: 250, h: 250 });
+      board.updateDuringGesture(id, { w: 300, h: 300 });
+      board.updateDuringGesture(id, { w: 350, h: 350 });
+      board.endGesture();
+
+      // Wait for gesture to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      // Undo should revert to original size in ONE step
+      expect(board.undoManager.canUndo()).toBe(true);
+      board.undoManager.undo();
+
+      const obj = board.getAllObjects().find(o => o.id === id);
+      expect(obj).toBeDefined();
+      expect(obj!.w).toBe(200);
+      expect(obj!.h).toBe(200);
+    });
+
+    it('should handle resize from different corners', () => {
+      const board = getBoard('test-resize-corner-1');
+      const id = board.addObject({
+        type: 'rectangle',
+        x: 100,
+        y: 100,
+        w: 200,
+        h: 200,
+        color: '#1F9A83',
+        zIndex: 1,
+        createdBy: 'user1',
+        strokeWidth: 2,
+        fill: 'transparent',
+      });
+
+      // Simulate top-left corner resize (nw) - changes x, y, w, h
+      board.beginGesture();
+      board.updateDuringGesture(id, { x: 80, y: 80, w: 220, h: 220 });
+      board.updateDuringGesture(id, { x: 50, y: 50, w: 250, h: 250 });
+      board.endGesture();
+
+      const obj = board.getAllObjects().find(o => o.id === id);
+      expect(obj!.x).toBe(50);
+      expect(obj!.y).toBe(50);
+      expect(obj!.w).toBe(250);
+      expect(obj!.h).toBe(250);
+    });
+  });
+
+  describe('duplicate', () => {
+    it('should duplicate an object with offset position', () => {
+      const board = getBoard('test-duplicate-1');
+      const id = board.addObject({
+        type: 'sticky',
+        x: 100,
+        y: 100,
+        w: 200,
+        h: 200,
+        color: '#FFF9B0',
+        zIndex: 5,
+        createdBy: 'user1',
+        text: 'Original',
+      });
+
+      const obj = board.getAllObjects().find(o => o.id === id)! as import('../types').StickyNote;
+
+      // Duplicate (simulating Ctrl+D)
+      const newId = board.addObject({
+        ...obj,
+        x: obj.x + 20,
+        y: obj.y + 20,
+        zIndex: Date.now(), // New zIndex on top
+        createdBy: 'local-user',
+      } as import('../types').BoardObjectInput);
+
+      const objects = board.getAllObjects();
+      expect(objects.length).toBe(2);
+
+      const original = objects.find(o => o.id === id)! as import('../types').StickyNote;
+      const duplicate = objects.find(o => o.id === newId)! as import('../types').StickyNote;
+
+      expect(duplicate.x).toBe(original.x + 20);
+      expect(duplicate.y).toBe(original.y + 20);
+      expect(duplicate.text).toBe(original.text);
+      expect(duplicate.id).not.toBe(original.id);
+      expect(duplicate.zIndex).toBeGreaterThan(original.zIndex);
+    });
+
+    it('should create separate undo step for duplicate', async () => {
+      const board = getBoard('test-duplicate-undo-1');
+      const id = board.addObject({
+        type: 'sticky',
+        x: 100,
+        y: 100,
+        w: 200,
+        h: 200,
+        color: '#FFF9B0',
+        zIndex: 5,
+        createdBy: 'user1',
+        text: 'Original',
+      });
+
+      // Wait for creation to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      const obj = board.getAllObjects().find(o => o.id === id)! as import('../types').StickyNote;
+      board.addObject({
+        ...obj,
+        x: obj.x + 20,
+        y: obj.y + 20,
+        zIndex: Date.now(),
+        createdBy: 'local-user',
+      } as import('../types').BoardObjectInput);
+
+      // Wait for duplicate to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      expect(board.objectsMap.size).toBe(2);
+      expect(board.undoManager.canUndo()).toBe(true);
+
+      // Undo duplicate
+      board.undoManager.undo();
+      expect(board.objectsMap.size).toBe(1);
+
+      // Undo original creation
+      board.undoManager.undo();
+      expect(board.objectsMap.size).toBe(0);
+    });
+  });
+
+  describe('z-order operations', () => {
+    it('should bring object to front', () => {
+      const board = getBoard('test-zorder-1');
+
+      const id1 = board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: '1',
+      });
+      board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 2, createdBy: 'u1', text: '2',
+      });
+      board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 3, createdBy: 'u1', text: '3',
+      });
+
+      // Bring id1 to front (simulating Ctrl+Shift+])
+      const maxZ = Math.max(...board.getAllObjects().map(o => o.zIndex));
+      board.updateObject(id1, { zIndex: maxZ + 1 });
+
+      const objects = board.getAllObjects();
+      expect(objects[2].id).toBe(id1); // Last = topmost
+      expect(objects[2].zIndex).toBe(4);
+    });
+
+    it('should send object to back', () => {
+      const board = getBoard('test-zorder-2');
+
+      board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: '1',
+      });
+      board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 2, createdBy: 'u1', text: '2',
+      });
+      const id3 = board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 3, createdBy: 'u1', text: '3',
+      });
+
+      // Send id3 to back (simulating Ctrl+Shift+[)
+      const minZ = Math.min(...board.getAllObjects().map(o => o.zIndex));
+      board.updateObject(id3, { zIndex: minZ - 1 });
+
+      const objects = board.getAllObjects();
+      expect(objects[0].id).toBe(id3); // First = bottommost
+      expect(objects[0].zIndex).toBe(0);
+    });
+
+    it('should create undo step for z-order changes', async () => {
+      const board = getBoard('test-zorder-undo-1');
+
+      const id1 = board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: '1',
+      });
+      const id2 = board.addObject({
+        type: 'sticky', x: 0, y: 0, w: 100, h: 100, color: '#FFF9B0', zIndex: 2, createdBy: 'u1', text: '2',
+      });
+
+      // Wait for creation to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      // Bring id1 to front
+      const maxZ = Math.max(...board.getAllObjects().map(o => o.zIndex));
+      board.updateObject(id1, { zIndex: maxZ + 1 });
+
+      // Wait for update to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      expect(board.undoManager.canUndo()).toBe(true);
+      board.undoManager.undo();
+
+      const objects = board.getAllObjects();
+      expect(objects[0].id).toBe(id1); // Back to original order
+      expect(objects[1].id).toBe(id2);
+      expect(objects[0].zIndex).toBe(1);
+      expect(objects[1].zIndex).toBe(2);
+    });
+  });
+
+  describe('undo/redo', () => {
+    it('should undo and redo object creation', () => {
+      const board = getBoard('test-undo-redo-1');
+
+      board.addObject({
+        type: 'sticky', x: 100, y: 100, w: 200, h: 200, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: 'Test',
+      });
+
+      expect(board.objectsMap.size).toBe(1);
+      expect(board.undoManager.canUndo()).toBe(true);
+      expect(board.undoManager.canRedo()).toBe(false);
+
+      board.undoManager.undo();
+      expect(board.objectsMap.size).toBe(0);
+      expect(board.undoManager.canUndo()).toBe(false);
+      expect(board.undoManager.canRedo()).toBe(true);
+
+      board.undoManager.redo();
+      expect(board.objectsMap.size).toBe(1);
+      expect(board.undoManager.canUndo()).toBe(true);
+      expect(board.undoManager.canRedo()).toBe(false);
+    });
+
+    it('should undo and redo object updates', async () => {
+      const board = getBoard('test-undo-redo-2');
+      const id = board.addObject({
+        type: 'sticky', x: 100, y: 100, w: 200, h: 200, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: 'Original',
+      });
+
+      // Wait for creation to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      board.updateObject(id, { text: 'Updated', x: 150 });
+
+      // Wait for update to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      expect(board.undoManager.canUndo()).toBe(true);
+
+      board.undoManager.undo();
+      const obj = board.getAllObjects().find(o => o.id === id)! as import('../types').StickyNote;
+      expect(obj.text).toBe('Original');
+      expect(obj.x).toBe(100);
+
+      board.undoManager.redo();
+      const obj2 = board.getAllObjects().find(o => o.id === id)! as import('../types').StickyNote;
+      expect(obj2.text).toBe('Updated');
+      expect(obj2.x).toBe(150);
+    });
+
+    it('should undo and redo object deletion', async () => {
+      const board = getBoard('test-undo-redo-3');
+      const id = board.addObject({
+        type: 'sticky', x: 100, y: 100, w: 200, h: 200, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: 'To delete',
+      });
+
+      // Wait for creation to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      board.deleteObject(id);
+
+      // Wait for deletion to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      expect(board.objectsMap.size).toBe(0);
+      expect(board.undoManager.canUndo()).toBe(true);
+
+      board.undoManager.undo();
+      expect(board.objectsMap.size).toBe(1);
+      expect(board.objectsMap.has(id)).toBe(true);
+
+      board.undoManager.redo();
+      expect(board.objectsMap.size).toBe(0);
+    });
+
+    it('should clear redo stack on new action after undo', async () => {
+      const board = getBoard('test-undo-redo-4');
+      const id = board.addObject({
+        type: 'sticky', x: 100, y: 100, w: 200, h: 200, color: '#FFF9B0', zIndex: 1, createdBy: 'u1', text: 'Test',
+      });
+
+      // Wait for creation to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      board.updateObject(id, { text: 'Step 1' });
+
+      // Wait for update to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      board.updateObject(id, { text: 'Step 2' });
+
+      // Wait for update to be captured
+      await new Promise(r => setTimeout(r, 600));
+
+      board.undoManager.undo(); // Back to 'Step 1'
+      board.undoManager.undo(); // Back to 'Original'
+
+      // New action should clear redo stack
+      board.updateObject(id, { text: 'New Branch' });
+
+      expect(board.undoManager.canUndo()).toBe(true);
+      expect(board.undoManager.canRedo()).toBe(false);
+
+      // Cannot redo to 'Step 2' anymore
+      const obj = board.getAllObjects().find(o => o.id === id)! as import('../types').StickyNote;
+      expect(obj.text).toBe('New Branch');
+    });
+  });
 });
