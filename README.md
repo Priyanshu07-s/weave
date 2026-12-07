@@ -59,7 +59,7 @@ Open `http://localhost:5173/board/test-board` (or whatever port Vite shows) in *
 
 - ✅ Infinite SVG canvas with pan/zoom/grid
 - ✅ Sticky notes (create, drag, edit, delete)
-- ✅ Toolbar with keyboard shortcuts (V=Select, S=Sticky, R=Rectangle, O=Ellipse, T=Text, C=Connector)
+- ✅ Toolbar with keyboard shortcuts (V=Select, S=Sticky, R=Rectangle, O=Ellipse, T=Text)
 - ✅ Per-board singleton Y.Doc instances
 - ✅ Nested Y.Maps for field-level concurrent editing
 - ✅ Y.UndoManager with local-only origin tracking

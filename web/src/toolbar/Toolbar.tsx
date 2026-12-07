@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
-export type Tool = 'select' | 'sticky' | 'rectangle' | 'ellipse' | 'text' | 'connector';
+export type Tool = 'select' | 'sticky' | 'rectangle' | 'ellipse' | 'text';
 
 interface ToolButtonProps {
   // tool: Tool; // unused but kept for potential future use
@@ -67,12 +67,6 @@ const toolIcons: Record<Tool, React.ReactNode> = {
       <path d="M12 4v16" />
     </svg>
   ),
-  connector: (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M12 3v18" />
-      <path d="M3 12h18" />
-    </svg>
-  ),
 };
 
 const toolLabels: Record<Tool, string> = {
@@ -81,7 +75,6 @@ const toolLabels: Record<Tool, string> = {
   rectangle: 'Rectangle',
   ellipse: 'Ellipse',
   text: 'Text',
-  connector: 'Connector',
 };
 
 const toolShortcuts: Record<Tool, string> = {
@@ -90,7 +83,6 @@ const toolShortcuts: Record<Tool, string> = {
   rectangle: 'R',
   ellipse: 'O',
   text: 'T',
-  connector: 'C',
 };
 
 // Color palette for quick selection
@@ -128,7 +120,7 @@ export function Toolbar({
   currentColor?: string;
   children?: ReactNode;
 }) {
-  const tools: Tool[] = ['select', 'sticky', 'rectangle', 'ellipse', 'text', 'connector'];
+  const tools: Tool[] = ['select', 'sticky', 'rectangle', 'ellipse', 'text'];
   const [showColorPicker, setShowColorPicker] = useState(false);
 
   return (

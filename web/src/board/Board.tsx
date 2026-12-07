@@ -483,9 +483,6 @@ export function Board() {
           case 't':
             setActiveTool('text');
             break;
-          case 'c':
-            setActiveTool('connector');
-            break;
         }
       }
     };
