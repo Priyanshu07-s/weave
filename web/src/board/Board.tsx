@@ -232,7 +232,7 @@ export function Board() {
       if (rafId.current === null) {
         rafId.current = requestAnimationFrame(() => {
           if (pendingUpdate.current) {
-            board.updateObject(pendingUpdate.current.id, {
+            board.updateDuringGesture(pendingUpdate.current.id, {
               x: pendingUpdate.current.x,
               y: pendingUpdate.current.y,
             });
@@ -254,13 +254,15 @@ export function Board() {
       cancelAnimationFrame(rafId.current);
       rafId.current = null;
       if (pendingUpdate.current) {
-        board.updateObject(pendingUpdate.current.id, {
+        board.updateDuringGesture(pendingUpdate.current.id, {
           x: pendingUpdate.current.x,
           y: pendingUpdate.current.y,
         });
         pendingUpdate.current = null;
       }
     }
+    // End gesture batching - applies all updates in single transaction
+    board.endGesture();
   }, [handleDragMove, board]);
 
   // Start dragging an object
@@ -275,11 +277,14 @@ export function Board() {
       setSelectedId(id);
       updateSelection([id]);
 
+      // Begin gesture batching for single undo step
+      board.beginGesture();
+
       // Attach global drag listeners
       window.addEventListener('mousemove', handleDragMove);
       window.addEventListener('mouseup', handleDragEnd);
     },
-    [objects, handleDragMove, handleDragEnd]
+    [objects, handleDragMove, handleDragEnd, board]
   );
 
   // Start resizing an object
@@ -296,6 +301,9 @@ export function Board() {
       const resizeStart = { w: startW, h: startH, x: obj.x, y: obj.y };
       setSelectedId(id);
       updateSelection([id]);
+
+      // Begin gesture batching for single undo step
+      board.beginGesture();
 
       const handleResizeMove = useCallback(
         (e: MouseEvent) => {
@@ -343,7 +351,7 @@ export function Board() {
           if (rafId.current === null) {
             rafId.current = requestAnimationFrame(() => {
               if (pendingUpdate.current) {
-                board.updateObject(pendingUpdate.current.id, {
+                board.updateDuringGesture(pendingUpdate.current.id, {
                   x: pendingUpdate.current.x,
                   y: pendingUpdate.current.y,
                   w: pendingUpdate.current.w,
@@ -366,7 +374,7 @@ export function Board() {
           cancelAnimationFrame(rafId.current);
           rafId.current = null;
           if (pendingUpdate.current) {
-            board.updateObject(pendingUpdate.current.id, {
+            board.updateDuringGesture(pendingUpdate.current.id, {
               x: pendingUpdate.current.x,
               y: pendingUpdate.current.y,
               w: pendingUpdate.current.w,
@@ -375,6 +383,8 @@ export function Board() {
             pendingUpdate.current = null;
           }
         }
+        // End gesture batching - applies all updates in single transaction
+        board.endGesture();
       }, [handleResizeMove, board]);
 
       window.addEventListener('mousemove', handleResizeMove);

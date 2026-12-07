@@ -16,6 +16,8 @@ class Board {
   metaMap: Y.Map<any>;
   undoManager: Y.UndoManager;
   clientId: string;
+  // Gesture batching: collect updates during drag/resize, apply in single transaction
+  private gestureUpdates: Map<string, Partial<BoardObject>> | null = null;
 
   constructor(_boardId: string) {
     this.doc = new Y.Doc();
@@ -42,6 +44,41 @@ class Board {
   // Helper to run a transaction with our client ID as origin
   private transactLocal(fn: () => void): void {
     this.doc.transact(fn, this.clientId);
+  }
+
+  // Begin a gesture (drag/resize) - start collecting updates
+  beginGesture(): void {
+    this.gestureUpdates = new Map();
+  }
+
+  // Update an object during a gesture - collect changes without committing
+  updateDuringGesture(id: string, updates: Partial<BoardObject>): boolean {
+    if (!this.gestureUpdates) return false;
+
+    const existing = this.gestureUpdates.get(id) || {};
+    this.gestureUpdates.set(id, { ...existing, ...updates });
+    return true;
+  }
+
+  // End a gesture - apply all collected updates in a single transaction
+  endGesture(): void {
+    if (!this.gestureUpdates || this.gestureUpdates.size === 0) {
+      this.gestureUpdates = null;
+      return;
+    }
+
+    this.transactLocal(() => {
+      this.gestureUpdates!.forEach((updates, id) => {
+        const objMap = this.objectsMap.get(id);
+        if (objMap) {
+          Object.entries(updates).forEach(([key, value]) => {
+            objMap.set(key, value);
+          });
+        }
+      });
+    });
+
+    this.gestureUpdates = null;
   }
 
   // Convert nested Y.Map to BoardObject
