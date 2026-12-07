@@ -284,8 +284,8 @@ describe('Server Persistence Logic', () => {
   });
 
   describe('Real Hocuspocus Server Integration', () => {
-    // These tests require a running Hocuspocus server at VITE_WS_URL
-    // They are skipped by default; run with VITE_WS_URL set and server running
+    // These tests require a real WebSocket environment (not jsdom).
+    // They are skipped in unit tests; run manually with a real server for full integration.
     const TEST_SERVER_URL = (import.meta as any).env?.VITE_WS_URL || 'ws://localhost:1234';
 
     it.skip('should sync two providers via real Hocuspocus server', async () => {
@@ -310,7 +310,7 @@ describe('Server Persistence Logic', () => {
       });
 
       try {
-        // Wait for both to connect
+        // Wait for both to sync
         await Promise.all([
           new Promise<void>((resolve) => provider1.on('sync', (synced: boolean) => synced && resolve())),
           new Promise<void>((resolve) => provider2.on('sync', (synced: boolean) => synced && resolve())),
@@ -324,8 +324,14 @@ describe('Server Persistence Logic', () => {
           });
         }, 'p1');
 
-        // Wait for sync
-        await new Promise<void>((resolve) => setTimeout(resolve, 500));
+        // Wait for sync to propagate
+        await new Promise<void>((resolve) => {
+          const check = () => {
+            if (objects2.has('real-obj')) resolve();
+            else setTimeout(check, 50);
+          };
+          check();
+        });
 
         // Provider 2 should see the object
         expect(objects2.has('real-obj')).toBe(true);
@@ -338,8 +344,15 @@ describe('Server Persistence Logic', () => {
           if (o) objects2.set('real-obj', { ...o, text: 'Edited by Provider 2' });
         }, 'p2');
 
-        // Wait for sync
-        await new Promise<void>((resolve) => setTimeout(resolve, 500));
+        // Wait for sync to propagate
+        await new Promise<void>((resolve) => {
+          const check = () => {
+            const obj1 = objects1.get('real-obj') as StickyNote | undefined;
+            if (obj1?.text === 'Edited by Provider 2') resolve();
+            else setTimeout(check, 50);
+          };
+          check();
+        });
 
         // Provider 1 should see edit
         const obj1 = objects1.get('real-obj') as StickyNote | undefined;

@@ -60,7 +60,7 @@ export function Board() {
   const dragStart = useRef<Point>({ x: 0, y: 0 });
   const objectStartPos = useRef<Point>({ x: 0, y: 0 });
   const rafId = useRef<number | null>(null);
-  const pendingUpdate = useRef<{ id: string; x: number; y: number } | null>(null);
+  const pendingUpdate = useRef<{ id: string; x: number; y: number; w?: number; h?: number } | null>(null);
   const cursorThrottleRef = useRef<number | null>(null);
   const lastCursorPos = useRef<Point>({ x: 0, y: 0 });
 
@@ -283,8 +283,9 @@ export function Board() {
   );
 
   // Start resizing an object
+  // handle: 'se' (bottom-right), 'sw' (bottom-left), 'ne' (top-right), 'nw' (top-left)
   const handleResizeStart = useCallback(
-    (id: string, clientX: number, clientY: number, startW: number, startH: number) => {
+    (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: 'se' | 'sw' | 'ne' | 'nw' = 'se') => {
       const obj = objects.find((o) => o.id === id);
       if (!obj) return;
 
@@ -292,7 +293,7 @@ export function Board() {
       dragStart.current = { x: clientX, y: clientY };
       objectStartPos.current = { x: obj.x, y: obj.y };
       // Store resize-specific state
-      const resizeStart = { w: startW, h: startH };
+      const resizeStart = { w: startW, h: startH, x: obj.x, y: obj.y };
       setSelectedId(id);
       updateSelection([id]);
 
@@ -303,18 +304,50 @@ export function Board() {
           const dx = e.clientX - dragStart.current.x;
           const dy = e.clientY - dragStart.current.y;
 
-          const newW = Math.max(50, resizeStart.w + dx / transform.scale);
-          const newH = Math.max(50, resizeStart.h + dy / transform.scale);
+          // Convert deltas to canvas coordinates (divide by zoom scale)
+          const deltaX = dx / transform.scale;
+          const deltaY = dy / transform.scale;
+
+          let newX = resizeStart.x;
+          let newY = resizeStart.y;
+          let newW = resizeStart.w;
+          let newH = resizeStart.h;
+
+          // Calculate new position and size based on handle
+          switch (handle) {
+            case 'se': // bottom-right: only w/h change
+              newW = Math.max(50, resizeStart.w + deltaX);
+              newH = Math.max(50, resizeStart.h + deltaY);
+              break;
+            case 'sw': // bottom-left: x and w change
+              newX = Math.min(resizeStart.x + resizeStart.w - 50, resizeStart.x + deltaX);
+              newW = Math.max(50, resizeStart.x + resizeStart.w - newX);
+              newH = Math.max(50, resizeStart.h + deltaY);
+              break;
+            case 'ne': // top-right: y and h change
+              newW = Math.max(50, resizeStart.w + deltaX);
+              newY = Math.min(resizeStart.y + resizeStart.h - 50, resizeStart.y + deltaY);
+              newH = Math.max(50, resizeStart.y + resizeStart.h - newY);
+              break;
+            case 'nw': // top-left: x, y, w, h all change
+              newX = Math.min(resizeStart.x + resizeStart.w - 50, resizeStart.x + deltaX);
+              newW = Math.max(50, resizeStart.x + resizeStart.w - newX);
+              newY = Math.min(resizeStart.y + resizeStart.h - 50, resizeStart.y + deltaY);
+              newH = Math.max(50, resizeStart.y + resizeStart.h - newY);
+              break;
+          }
 
           // Throttle updates with requestAnimationFrame
-          pendingUpdate.current = { id: draggingId.current, x: newW, y: newH };
+          pendingUpdate.current = { id: draggingId.current, x: newX, y: newY, w: newW, h: newH };
 
           if (rafId.current === null) {
             rafId.current = requestAnimationFrame(() => {
               if (pendingUpdate.current) {
                 board.updateObject(pendingUpdate.current.id, {
-                  w: pendingUpdate.current.x,
-                  h: pendingUpdate.current.y,
+                  x: pendingUpdate.current.x,
+                  y: pendingUpdate.current.y,
+                  w: pendingUpdate.current.w,
+                  h: pendingUpdate.current.h,
                 });
                 pendingUpdate.current = null;
               }
@@ -334,8 +367,10 @@ export function Board() {
           rafId.current = null;
           if (pendingUpdate.current) {
             board.updateObject(pendingUpdate.current.id, {
-              w: pendingUpdate.current.x,
-              h: pendingUpdate.current.y,
+              x: pendingUpdate.current.x,
+              y: pendingUpdate.current.y,
+              w: pendingUpdate.current.w,
+              h: pendingUpdate.current.h,
             });
             pendingUpdate.current = null;
           }
@@ -606,6 +641,7 @@ export function Board() {
               isSelected={selectedId === note.id}
               onSelect={handleSelect}
               onDragStart={handleDragStart}
+              onResizeStart={handleResizeStart}
             />
           ))}
 

@@ -13,9 +13,11 @@ interface StickyNoteProps {
   isSelected: boolean;
   onSelect: (id: string) => void;
   onDragStart: (id: string, clientX: number, clientY: number) => void;
+  onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: 'se' | 'sw' | 'ne' | 'nw') => void;
 }
 
 const COLORS = ['#FFF9B0', '#FFD6A5', '#A0D2EB', '#B5EAD7', '#FFB5BA', '#C7CEEA'];
+const HANDLE_SIZE = 12;
 
 export function StickyNoteComponent({
   note,
@@ -23,6 +25,7 @@ export function StickyNoteComponent({
   isSelected,
   onSelect,
   onDragStart,
+  onResizeStart,
 }: StickyNoteProps) {
   const board = getBoard(boardId);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
@@ -66,6 +69,16 @@ export function StickyNoteComponent({
       }
     },
     [note.id, isEditing, onDragStart]
+  );
+
+  const createResizeHandler = useCallback(
+    (handle: 'se' | 'sw' | 'ne' | 'nw') => (e: React.MouseEvent) => {
+      if (isEditing) return;
+      e.stopPropagation();
+      e.preventDefault();
+      onResizeStart(note.id, e.clientX, e.clientY, note.w, note.h, handle);
+    },
+    [note.id, isEditing, onResizeStart, note.w, note.h]
   );
 
   // Commit edit
@@ -147,6 +160,49 @@ export function StickyNoteComponent({
       }
     : {};
 
+  // Render resize handles at all 4 corners
+  const renderResizeHandles = () => {
+    if (!isSelected) return null;
+
+    const halfHandle = HANDLE_SIZE / 2;
+    return (
+      <>
+        {/* Bottom-right (se) */}
+        <g
+          transform={`translate(${note.w - halfHandle}, ${note.h - halfHandle})`}
+          style={{ cursor: 'se-resize' }}
+          onMouseDown={createResizeHandler('se')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+        {/* Bottom-left (sw) */}
+        <g
+          transform={`translate(${halfHandle}, ${note.h - halfHandle})`}
+          style={{ cursor: 'sw-resize' }}
+          onMouseDown={createResizeHandler('sw')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+        {/* Top-right (ne) */}
+        <g
+          transform={`translate(${note.w - halfHandle}, ${halfHandle})`}
+          style={{ cursor: 'ne-resize' }}
+          onMouseDown={createResizeHandler('ne')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+        {/* Top-left (nw) */}
+        <g
+          transform={`translate(${halfHandle}, ${halfHandle})`}
+          style={{ cursor: 'nw-resize' }}
+          onMouseDown={createResizeHandler('nw')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+      </>
+    );
+  };
+
   return (
     <g
       transform={`translate(${note.x}, ${note.y})`}
@@ -225,17 +281,8 @@ export function StickyNoteComponent({
           {note.text || 'Double-click to edit...'}
         </div>
       </foreignObject>
-      {/* Resize handle (bottom right) */}
-      {isSelected && (
-        <g transform={`translate(${note.w - 16}, ${note.h - 16})`} style={{ cursor: 'se-resize' }}>
-          <path
-            d="M0 12 L12 12 M12 0 L12 12"
-            stroke="#1F9A83"
-            strokeWidth={2}
-            strokeLinecap="round"
-          />
-        </g>
-      )}
+      {/* Resize handles (all 4 corners) */}
+      {renderResizeHandles()}
     </g>
   );
 }

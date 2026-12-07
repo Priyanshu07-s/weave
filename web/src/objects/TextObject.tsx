@@ -1,6 +1,6 @@
 /**
  * Text Object Component
- * Renders a text label with move, resize, and double-click to edit text
+ * Renders a text label with move, resize (all 4 corners), and double-click to edit text
  */
 
 import { useRef, useState, useCallback } from 'react';
@@ -13,11 +13,12 @@ interface TextObjectProps {
   isSelected: boolean;
   onSelect: (id: string) => void;
   onDragStart: (id: string, clientX: number, clientY: number) => void;
-  onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number) => void;
+  onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: 'se' | 'sw' | 'ne' | 'nw') => void;
 }
 
 const DEFAULT_FONT_SIZE = 16;
 const DEFAULT_FONT_FAMILY = 'system-ui, -apple-system, sans-serif';
+const HANDLE_SIZE = 12;
 
 export function TextObjectComponent({
   textObj,
@@ -69,12 +70,12 @@ export function TextObjectComponent({
     [textObj.id, isEditing, onDragStart]
   );
 
-  const handleResizeMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const createResizeHandler = useCallback(
+    (handle: 'se' | 'sw' | 'ne' | 'nw') => (e: React.MouseEvent) => {
       if (isEditing) return;
       e.stopPropagation();
       e.preventDefault();
-      onResizeStart(textObj.id, e.clientX, e.clientY, textObj.w, textObj.h);
+      onResizeStart(textObj.id, e.clientX, e.clientY, textObj.w, textObj.h, handle);
     },
     [textObj.id, isEditing, onResizeStart, textObj.w, textObj.h]
   );
@@ -117,6 +118,49 @@ export function TextObjectComponent({
         filter: 'drop-shadow(0 0 0 2px #1F9A83) drop-shadow(0 0 0 4px white)',
       }
     : {};
+
+  // Render resize handles at all 4 corners
+  const renderResizeHandles = () => {
+    if (!isSelected || isEditing) return null;
+
+    const halfHandle = HANDLE_SIZE / 2;
+    return (
+      <>
+        {/* Bottom-right (se) */}
+        <g
+          transform={`translate(${textObj.w - halfHandle}, ${textObj.h - halfHandle})`}
+          style={{ cursor: 'se-resize' }}
+          onMouseDown={createResizeHandler('se')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+        {/* Bottom-left (sw) */}
+        <g
+          transform={`translate(${halfHandle}, ${textObj.h - halfHandle})`}
+          style={{ cursor: 'sw-resize' }}
+          onMouseDown={createResizeHandler('sw')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+        {/* Top-right (ne) */}
+        <g
+          transform={`translate(${textObj.w - halfHandle}, ${halfHandle})`}
+          style={{ cursor: 'ne-resize' }}
+          onMouseDown={createResizeHandler('ne')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+        {/* Top-left (nw) */}
+        <g
+          transform={`translate(${halfHandle}, ${halfHandle})`}
+          style={{ cursor: 'nw-resize' }}
+          onMouseDown={createResizeHandler('nw')}
+        >
+          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
+        </g>
+      </>
+    );
+  };
 
   return (
     <g
@@ -199,21 +243,8 @@ export function TextObjectComponent({
         </>
       )}
 
-      {/* Resize handle (bottom right) */}
-      {isSelected && !isEditing && (
-        <g
-          transform={`translate(${textObj.w - 16}, ${textObj.h - 16})`}
-          style={{ cursor: 'se-resize' }}
-          onMouseDown={handleResizeMouseDown}
-        >
-          <path
-            d="M0 12 L12 12 M12 0 L12 12"
-            stroke="#1F9A83"
-            strokeWidth={2}
-            strokeLinecap="round"
-          />
-        </g>
-      )}
+      {/* Resize handles (all 4 corners) */}
+      {renderResizeHandles()}
     </g>
   );
 }
