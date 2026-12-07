@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+*.log
+*.local
+.vercel
+.netlify
+coverage/
+.turbo
+*.tsbuildinfo
