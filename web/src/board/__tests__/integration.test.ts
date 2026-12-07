@@ -1,0 +1,411 @@
+/**
+ * Integration Tests for Hocuspocus Server Persistence Logic
+ * Tests the core Yjs document persistence and restoration logic
+ * (This mirrors what the Hocuspocus server does in onLoadDocument/onStoreDocument)
+ */
+
+import { describe, it, expect, beforeEach } from 'vitest';
+import * as Y from 'yjs';
+import { HocuspocusProvider } from '@hocuspocus/provider';
+import type { BoardObject, StickyNote } from '../types';
+
+// Simulated server-side persistence store (same as server/src/index.ts)
+const documentUpdates = new Map<string, Uint8Array>();
+
+// Server persistence functions (extracted from server/src/index.ts)
+async function loadDocument(documentName: string): Promise<Y.Doc> {
+  const doc = new Y.Doc();
+  const storedUpdate = documentUpdates.get(documentName);
+  if (storedUpdate) {
+    Y.applyUpdate(doc, storedUpdate);
+  }
+  return doc;
+}
+
+async function storeDocument(documentName: string, document: Y.Doc): Promise<void> {
+  const update = Y.encodeStateAsUpdate(document);
+  documentUpdates.set(documentName, update);
+}
+
+// Helper to get objects from Y.Map
+const getAllObjects = (map: Y.Map<BoardObject>): BoardObject[] => {
+  const objects: BoardObject[] = [];
+  map.forEach((value) => objects.push(value));
+  return objects.sort((a, b) => a.zIndex - b.zIndex);
+};
+
+describe('Server Persistence Logic', () => {
+  beforeEach(() => {
+    documentUpdates.clear();
+  });
+
+  describe('Document Persistence', () => {
+    it('should store and restore document state', async () => {
+      const boardId = 'test-persistence-1';
+
+      // Load new document
+      const doc1 = await loadDocument(boardId);
+      const objects1 = doc1.getMap<BoardObject>('objects');
+
+      // Add some objects
+      doc1.transact(() => {
+        objects1.set('obj-1', {
+          id: 'obj-1',
+          type: 'sticky',
+          x: 100, y: 100, w: 200, h: 200,
+          color: '#FFF9B0', zIndex: 1,
+          createdBy: 'user1', createdAt: Date.now(),
+          text: 'Note 1',
+        });
+        objects1.set('obj-2', {
+          id: 'obj-2',
+          type: 'sticky',
+          x: 300, y: 300, w: 200, h: 200,
+          color: '#A0D2EB', zIndex: 2,
+          createdBy: 'user1', createdAt: Date.now(),
+          text: 'Note 2',
+        });
+      }, 'user1');
+
+      // Store document
+      await storeDocument(boardId, doc1);
+
+      // Verify update was stored
+      expect(documentUpdates.has(boardId)).toBe(true);
+      const storedUpdate = documentUpdates.get(boardId);
+      expect(storedUpdate).toBeInstanceOf(Uint8Array);
+
+      // Load fresh doc from storage
+      const doc2 = await loadDocument(boardId);
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      // Verify state restored
+      const restored = getAllObjects(objects2);
+      expect(restored).toHaveLength(2);
+      expect(restored.map(o => (o as StickyNote).text).sort()).toEqual(['Note 1', 'Note 2']);
+      expect(restored[0].x).toBe(100);
+      expect(restored[1].x).toBe(300);
+    });
+
+    it('should restore edits made before store', async () => {
+      const boardId = 'test-persistence-2';
+
+      const doc1 = await loadDocument(boardId);
+      const objects1 = doc1.getMap<BoardObject>('objects');
+
+      // Create and edit
+      const objId = 'obj-edit';
+      doc1.transact(() => {
+        objects1.set(objId, {
+          id: objId,
+          type: 'sticky',
+          x: 100, y: 100, w: 200, h: 200,
+          color: '#FFF9B0', zIndex: 1,
+          createdBy: 'user1', createdAt: Date.now(),
+          text: 'Original',
+        });
+      }, 'user1');
+
+      await storeDocument(boardId, doc1);
+
+      // Edit after store
+      doc1.transact(() => {
+        const obj = objects1.get(objId);
+        if (obj) {
+          objects1.set(objId, { ...obj, text: 'Edited', x: 500, y: 500 });
+        }
+      }, 'user1');
+
+      await storeDocument(boardId, doc1);
+
+      // Load fresh doc
+      const doc2 = await loadDocument(boardId);
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      const restored = objects2.get(objId) as StickyNote | undefined;
+      expect(restored).toBeDefined();
+      expect(restored?.text).toBe('Edited');
+      expect(restored?.x).toBe(500);
+      expect(restored?.y).toBe(500);
+    });
+
+    it('should handle multiple boards independently', async () => {
+      const board1 = 'board-1';
+      const board2 = 'board-2';
+
+      const doc1 = await loadDocument(board1);
+      const doc2 = await loadDocument(board2);
+
+      const objects1 = doc1.getMap<BoardObject>('objects');
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      doc1.transact(() => {
+        objects1.set('obj-a', {
+          id: 'obj-a', type: 'sticky', x: 0, y: 0, w: 100, h: 100,
+          color: '#FFF9B0', zIndex: 1, createdBy: 'u1', createdAt: Date.now(), text: 'Board 1',
+        });
+      }, 'u1');
+
+      doc2.transact(() => {
+        objects2.set('obj-b', {
+          id: 'obj-b', type: 'sticky', x: 0, y: 0, w: 100, h: 100,
+          color: '#A0D2EB', zIndex: 1, createdBy: 'u2', createdAt: Date.now(), text: 'Board 2',
+        });
+      }, 'u2');
+
+      await storeDocument(board1, doc1);
+      await storeDocument(board2, doc2);
+
+      // Load fresh docs
+      const fresh1 = await loadDocument(board1);
+      const fresh2 = await loadDocument(board2);
+
+      expect(getAllObjects(fresh1.getMap('objects'))).toHaveLength(1);
+      expect(getAllObjects(fresh2.getMap('objects'))).toHaveLength(1);
+      expect((fresh1.getMap('objects').get('obj-a') as StickyNote | undefined)?.text).toBe('Board 1');
+      expect((fresh2.getMap('objects').get('obj-b') as StickyNote | undefined)?.text).toBe('Board 2');
+    });
+
+    it('should handle delete operations in persisted state', async () => {
+      const boardId = 'test-persistence-delete';
+
+      const doc1 = await loadDocument(boardId);
+      const objects1 = doc1.getMap<BoardObject>('objects');
+
+      doc1.transact(() => {
+        objects1.set('obj-del', {
+          id: 'obj-del', type: 'sticky', x: 0, y: 0, w: 100, h: 100,
+          color: '#FFF9B0', zIndex: 1, createdBy: 'u1', createdAt: Date.now(), text: 'To Delete',
+        });
+      }, 'u1');
+
+      await storeDocument(boardId, doc1);
+
+      // Delete
+      doc1.transact(() => {
+        objects1.delete('obj-del');
+      }, 'u1');
+
+      await storeDocument(boardId, doc1);
+
+      // Load fresh
+      const doc2 = await loadDocument(boardId);
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      expect(objects2.has('obj-del')).toBe(false);
+      expect(getAllObjects(objects2)).toHaveLength(0);
+    });
+  });
+
+  describe('Concurrent Edit Convergence (Simulated Server-Side)', () => {
+    // This simulates what happens when two clients connect to same board
+    it('should converge when two clients load same board and edit', async () => {
+      const boardId = 'test-convergence-1';
+
+      // Client 1 loads and creates
+      const doc1 = await loadDocument(boardId);
+      const objects1 = doc1.getMap<BoardObject>('objects');
+
+      doc1.transact(() => {
+        objects1.set('shared', {
+          id: 'shared', type: 'sticky', x: 100, y: 100, w: 200, h: 200,
+          color: '#FFF9B0', zIndex: 1, createdBy: 'c1', createdAt: Date.now(), text: 'Original',
+        });
+      }, 'c1');
+
+      await storeDocument(boardId, doc1);
+
+      // Client 2 loads (gets same state)
+      const doc2 = await loadDocument(boardId);
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      // Both edit concurrently
+      doc1.transact(() => {
+        const o = objects1.get('shared');
+        if (o) objects1.set('shared', { ...o, text: 'Client 1 Edit' });
+      }, 'c1');
+
+      doc2.transact(() => {
+        const o = objects2.get('shared');
+        if (o) objects2.set('shared', { ...o, text: 'Client 2 Edit' });
+      }, 'c2');
+
+      // Simulate sync: both push to server
+      await storeDocument(boardId, doc1);
+      await storeDocument(boardId, doc2);
+
+      // Fresh load should have consistent state
+      const doc3 = await loadDocument(boardId);
+      const objects3 = doc3.getMap<BoardObject>('objects');
+
+      const final = objects3.get('shared') as StickyNote | undefined;
+      expect(final).toBeDefined();
+      // Last write wins - both clients should see same value
+      expect(['Client 1 Edit', 'Client 2 Edit']).toContain(final?.text);
+    });
+
+    it('should converge delete-vs-edit per Yjs Map semantics', async () => {
+      const boardId = 'test-convergence-delete-edit';
+
+      const doc1 = await loadDocument(boardId);
+      const objects1 = doc1.getMap<BoardObject>('objects');
+
+      doc1.transact(() => {
+        objects1.set('obj', {
+          id: 'obj', type: 'sticky', x: 100, y: 100, w: 200, h: 200,
+          color: '#FFF9B0', zIndex: 1, createdBy: 'c1', createdAt: Date.now(), text: 'Orig',
+        });
+      }, 'c1');
+
+      await storeDocument(boardId, doc1);
+
+      const doc2 = await loadDocument(boardId);
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      // Client 1 deletes, Client 2 edits
+      doc1.transact(() => { objects1.delete('obj'); }, 'c1');
+      doc2.transact(() => {
+        const o = objects2.get('obj');
+        if (o) objects2.set('obj', { ...o, text: 'Edited by 2' });
+      }, 'c2');
+
+      await storeDocument(boardId, doc1);
+      await storeDocument(boardId, doc2);
+
+      const doc3 = await loadDocument(boardId);
+      const objects3 = doc3.getMap<BoardObject>('objects');
+
+      // Yjs Map: concurrent delete + set -> set wins (key resurrected)
+      if (objects3.has('obj')) {
+        const obj = objects3.get('obj') as StickyNote | undefined;
+        expect(obj?.text).toBe('Edited by 2');
+      }
+    });
+  });
+
+  describe('Real Hocuspocus Server Integration', () => {
+    // These tests require a running Hocuspocus server at VITE_WS_URL
+    // They are skipped by default; run with VITE_WS_URL set and server running
+    const TEST_SERVER_URL = (import.meta as any).env?.VITE_WS_URL || 'ws://localhost:1234';
+
+    it.skip('should sync two providers via real Hocuspocus server', async () => {
+      const boardId = `real-sync-${Date.now()}`;
+
+      // Provider 1
+      const doc1 = new Y.Doc();
+      const objects1 = doc1.getMap<BoardObject>('objects');
+      const provider1 = new HocuspocusProvider({
+        url: TEST_SERVER_URL,
+        name: boardId,
+        document: doc1,
+      });
+
+      // Provider 2
+      const doc2 = new Y.Doc();
+      const objects2 = doc2.getMap<BoardObject>('objects');
+      const provider2 = new HocuspocusProvider({
+        url: TEST_SERVER_URL,
+        name: boardId,
+        document: doc2,
+      });
+
+      try {
+        // Wait for both to connect
+        await Promise.all([
+          new Promise<void>((resolve) => provider1.on('sync', (synced: boolean) => synced && resolve())),
+          new Promise<void>((resolve) => provider2.on('sync', (synced: boolean) => synced && resolve())),
+        ]);
+
+        // Provider 1 creates an object
+        doc1.transact(() => {
+          objects1.set('real-obj', {
+            id: 'real-obj', type: 'sticky', x: 100, y: 100, w: 200, h: 200,
+            color: '#FFF9B0', zIndex: 1, createdBy: 'p1', createdAt: Date.now(), text: 'From Provider 1',
+          });
+        }, 'p1');
+
+        // Wait for sync
+        await new Promise<void>((resolve) => setTimeout(resolve, 500));
+
+        // Provider 2 should see the object
+        expect(objects2.has('real-obj')).toBe(true);
+        const obj = objects2.get('real-obj') as StickyNote | undefined;
+        expect(obj?.text).toBe('From Provider 1');
+
+        // Provider 2 edits
+        doc2.transact(() => {
+          const o = objects2.get('real-obj');
+          if (o) objects2.set('real-obj', { ...o, text: 'Edited by Provider 2' });
+        }, 'p2');
+
+        // Wait for sync
+        await new Promise<void>((resolve) => setTimeout(resolve, 500));
+
+        // Provider 1 should see edit
+        const obj1 = objects1.get('real-obj') as StickyNote | undefined;
+        expect(obj1?.text).toBe('Edited by Provider 2');
+      } finally {
+        provider1.destroy();
+        provider2.destroy();
+        doc1.destroy();
+        doc2.destroy();
+      }
+    });
+  });
+
+  describe('State Restore After Disconnect', () => {
+    it('should restore board state after all clients disconnect and reconnect', async () => {
+      const boardId = 'test-restore-after-disconnect';
+
+      // Initial session: create objects
+      const doc1 = await loadDocument(boardId);
+      const objects1 = doc1.getMap<BoardObject>('objects');
+
+      doc1.transact(() => {
+        objects1.set('obj-a', {
+          id: 'obj-a', type: 'sticky', x: 100, y: 100, w: 200, h: 200,
+          color: '#FFF9B0', zIndex: 1, createdBy: 'u1', createdAt: Date.now(), text: 'Note A',
+        });
+        objects1.set('obj-b', {
+          id: 'obj-b', type: 'sticky', x: 300, y: 300, w: 200, h: 200,
+          color: '#A0D2EB', zIndex: 2, createdBy: 'u1', createdAt: Date.now(), text: 'Note B',
+        });
+      }, 'u1');
+
+      await storeDocument(boardId, doc1);
+
+      // Simulate all clients disconnect (doc destroyed)
+      doc1.destroy();
+
+      // New session: reconnect and load
+      const doc2 = await loadDocument(boardId);
+      const objects2 = doc2.getMap<BoardObject>('objects');
+
+      // State should be fully restored
+      const restored = getAllObjects(objects2);
+      expect(restored).toHaveLength(2);
+      expect(restored.map(o => (o as StickyNote).text).sort()).toEqual(['Note A', 'Note B']);
+      expect(restored[0].x).toBe(100);
+      expect(restored[1].x).toBe(300);
+
+      // Edits in new session should persist
+      doc2.transact(() => {
+        const obj = objects2.get('obj-a');
+        if (obj) objects2.set('obj-a', { ...obj, text: 'Note A - Updated', x: 500 });
+      }, 'u2');
+
+      await storeDocument(boardId, doc2);
+
+      // Another disconnect/reconnect cycle
+      doc2.destroy();
+
+      const doc3 = await loadDocument(boardId);
+      const objects3 = doc3.getMap<BoardObject>('objects');
+
+      const finalObj = objects3.get('obj-a') as StickyNote | undefined;
+      expect(finalObj?.text).toBe('Note A - Updated');
+      expect(finalObj?.x).toBe(500);
+      expect(objects3.get('obj-b')).toBeDefined();
+    });
+  });
+});

@@ -1,0 +1,238 @@
+/**
+ * Hocuspocus Provider for Yjs
+ * Connects the local Y.Doc to the Hocuspocus WebSocket server
+ * Includes Yjs Awareness for presence (cursors, selections, user info)
+ */
+
+import { HocuspocusProvider } from '@hocuspocus/provider';
+import * as awarenessProtocol from 'y-protocols/awareness.js';
+import { getBoard } from './doc';
+import { getLocalPresence } from './user';
+
+// WebSocket URL from environment variable with fallback
+const WS_URL = (import.meta as any).env?.VITE_WS_URL || 'ws://localhost:1234';
+
+interface ProviderStatus {
+  status: 'connecting' | 'connected' | 'offline';
+}
+
+let providerInstance: HocuspocusProvider | null = null;
+let currentBoardId: string | null = null;
+let awarenessInstance: awarenessProtocol.Awareness | null = null;
+
+/**
+ * Connect to the Hocuspocus server for a specific board
+ * Sets up Yjs Awareness for presence
+ */
+export function connectToServer(boardId: string): HocuspocusProvider {
+  // If already connected to this board, return existing provider
+  if (providerInstance && currentBoardId === boardId) {
+    // Ensure awareness is set up even on reconnect
+    if (providerInstance.awareness && !awarenessInstance) {
+      setupAwareness(providerInstance);
+    }
+    return providerInstance;
+  }
+
+  // Disconnect from previous board if any
+  if (providerInstance) {
+    providerInstance.destroy();
+  }
+
+  const doc = getBoard(boardId).doc;
+  currentBoardId = boardId;
+
+  providerInstance = new HocuspocusProvider({
+    url: WS_URL,
+    name: boardId,
+    document: doc,
+  });
+
+  // Set up awareness immediately (provider.awareness is available right away)
+  if (providerInstance.awareness) {
+    setupAwareness(providerInstance);
+  }
+
+  // Also set up on sync in case it wasn't ready yet
+  providerInstance.on('sync', (isSynced: boolean) => {
+    if (isSynced && providerInstance && !awarenessInstance) {
+      setupAwareness(providerInstance);
+    }
+  });
+
+  // Connect to the server
+  providerInstance.connect();
+
+  return providerInstance;
+}
+
+/**
+ * Set up Yjs Awareness for presence
+ */
+function setupAwareness(provider: HocuspocusProvider): void {
+  if (awarenessInstance) {
+    return; // Already set up
+  }
+
+  const awareness = provider.awareness;
+  if (!awareness) return;
+  awarenessInstance = awareness;
+
+  // Set local user state
+  const localPresence = getLocalPresence();
+  awareness.setLocalStateField('user', {
+    id: localPresence.userId,
+    name: localPresence.name,
+    color: localPresence.color,
+    lightColor: localPresence.lightColor,
+  });
+
+  // Initialize cursor/selection state
+  awareness.setLocalStateField('cursor', null);
+  awareness.setLocalStateField('selection', null);
+}
+
+/**
+ * Get the awareness instance
+ */
+export function getAwareness(): awarenessProtocol.Awareness | null {
+  return awarenessInstance;
+}
+
+/**
+ * Update local cursor position (in CANVAS coordinates) or null to hide
+ * Throttled to ~25 Hz by caller
+ */
+export function updateCursorPosition(x: number, y: number | null, active: boolean = true): void {
+  if (!awarenessInstance) return;
+
+  if (!active || y === null) {
+    awarenessInstance.setLocalStateField('cursor', null);
+  } else {
+    awarenessInstance.setLocalStateField('cursor', { x, y });
+  }
+}
+
+/**
+ * Update local selection (array of selected object IDs)
+ */
+export function updateSelection(objectIds: string[]): void {
+  if (!awarenessInstance) return;
+
+  awarenessInstance.setLocalStateField('selection', objectIds);
+}
+
+/**
+ * Get all remote users' presence states
+ */
+export function getRemotePresence(): Array<{
+  clientId: number;
+  user: { id: string; name: string; color: string; lightColor: string };
+  cursor: { x: number; y: number } | null;
+  selection: string[] | null;
+}> {
+  if (!awarenessInstance) return [];
+
+  const states = awarenessInstance.getStates();
+  const result: Array<{
+    clientId: number;
+    user: { id: string; name: string; color: string; lightColor: string };
+    cursor: { x: number; y: number } | null;
+    selection: string[] | null;
+  }> = [];
+
+  states.forEach((state, clientId) => {
+    if (clientId === awarenessInstance?.clientID) return; // Skip self
+
+    const user = state.user as { id: string; name: string; color: string; lightColor: string } | undefined;
+    const cursor = state.cursor as { x: number; y: number } | null | undefined;
+    const selection = state.selection as string[] | null | undefined;
+
+    if (user) {
+      result.push({
+        clientId,
+        user,
+        cursor: cursor || null,
+        selection: selection || null,
+      });
+    }
+  });
+
+  return result;
+}
+
+/**
+ * Subscribe to awareness changes
+ */
+export function onAwarenessChange(callback: () => void): () => void {
+  if (!awarenessInstance) {
+    return () => {};
+  }
+
+  awarenessInstance.on('change', callback);
+
+  return () => {
+    awarenessInstance?.off('change', callback);
+  };
+}
+
+/**
+ * Get the current provider instance
+ */
+export function getProvider(): HocuspocusProvider | null {
+  return providerInstance;
+}
+
+/**
+ * Get the connection status
+ */
+export function getConnectionStatus(): ProviderStatus {
+  if (!providerInstance) {
+    return { status: 'offline' };
+  }
+
+  // @ts-expect-error - accessing internal state
+  if (providerInstance.ws?.readyState === WebSocket.OPEN) {
+    return { status: 'connected' };
+  }
+
+  // @ts-expect-error - accessing internal state
+  if (providerInstance.ws?.readyState === WebSocket.CONNECTING) {
+    return { status: 'connecting' };
+  }
+
+  return { status: 'offline' };
+}
+
+/**
+ * Subscribe to connection status changes
+ */
+export function onConnectionStatusChange(
+  callback: (status: ProviderStatus) => void
+): () => void {
+  if (!providerInstance) {
+    return () => {};
+  }
+
+  const handler = (event: { status: string }) => {
+    callback({ status: event.status as ProviderStatus['status'] });
+  };
+
+  providerInstance.on('status', handler);
+
+  return () => {
+    providerInstance?.off('status', handler);
+  };
+}
+
+/**
+ * Disconnect from the server
+ */
+export function disconnect(): void {
+  if (providerInstance) {
+    providerInstance.destroy();
+    providerInstance = null;
+    currentBoardId = null;
+    awarenessInstance = null;
+  }
+}

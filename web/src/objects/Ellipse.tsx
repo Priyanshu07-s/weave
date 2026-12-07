@@ -1,0 +1,186 @@
+/**
+ * Ellipse Component
+ * Renders an ellipse shape with move, resize, and double-click to edit properties
+ */
+
+import { useState, useCallback } from 'react';
+import type { Ellipse } from '../board/types';
+
+interface ShapeProps {
+  shape: Ellipse;
+  isSelected: boolean;
+  onSelect: (id: string) => void;
+  onDragStart: (id: string, clientX: number, clientY: number) => void;
+  onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number) => void;
+}
+
+const DEFAULT_STROKE_WIDTH = 2;
+const DEFAULT_FILL = 'transparent';
+
+export function EllipseComponent({
+  shape,
+  isSelected,
+  onSelect,
+  onDragStart,
+  onResizeStart,
+}: ShapeProps) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [editStrokeWidth, setEditStrokeWidth] = useState(shape.strokeWidth || DEFAULT_STROKE_WIDTH);
+  const [editFill, setEditFill] = useState(shape.fill || DEFAULT_FILL);
+
+  const handleClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!isEditing) {
+        onSelect(shape.id);
+      }
+    },
+    [shape.id, isEditing, onSelect]
+  );
+
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!isEditing) {
+        setIsEditing(true);
+      }
+    },
+    [isEditing]
+  );
+
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (isEditing) return;
+      e.stopPropagation();
+      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+        e.preventDefault();
+        onDragStart(shape.id, e.clientX, e.clientY);
+      }
+    },
+    [shape.id, isEditing, onDragStart]
+  );
+
+  const handleResizeMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (isEditing) return;
+      e.stopPropagation();
+      e.preventDefault();
+      onResizeStart(shape.id, e.clientX, e.clientY, shape.w, shape.h);
+    },
+    [shape.id, isEditing, onResizeStart, shape.w, shape.h]
+  );
+
+  const handleStrokeWidthChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      setEditStrokeWidth(Math.max(1, Math.min(20, parseInt(e.target.value) || DEFAULT_STROKE_WIDTH)));
+    },
+    []
+  );
+
+  const handleFillChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      setEditFill(e.target.value);
+    },
+    []
+  );
+
+  // Selection highlight
+  const selectionStyle = isSelected
+    ? {
+        filter: 'drop-shadow(0 0 0 2px #1F9A83) drop-shadow(0 0 0 4px white)',
+      }
+    : {};
+
+  return (
+    <g
+      transform={`translate(${shape.x}, ${shape.y})`}
+      onClick={handleClick}
+      onDoubleClick={handleDoubleClick}
+      onMouseDown={handleMouseDown}
+      style={{ cursor: isEditing ? 'default' : 'move', ...selectionStyle }}
+    >
+      {/* Ellipse shape */}
+      <ellipse
+        cx={shape.w / 2}
+        cy={shape.h / 2}
+        rx={shape.w / 2}
+        ry={shape.h / 2}
+        fill={editFill === 'transparent' ? 'none' : editFill}
+        stroke={shape.color}
+        strokeWidth={editStrokeWidth}
+      />
+
+      {/* Edit mode overlay */}
+      {isEditing && (
+        <foreignObject
+          x={10}
+          y={10}
+          width={200}
+          height={80}
+          style={{ pointerEvents: 'auto' }}
+        >
+          <div
+            style={{
+              padding: '8px',
+              background: 'white',
+              border: '1px solid #ddd',
+              borderRadius: '4px',
+              boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              fontSize: '13px',
+            }}
+          >
+            <div style={{ marginBottom: '8px' }}>
+              <label style={{ display: 'block', marginBottom: '4px' }}>Stroke Width</label>
+              <input
+                type="number"
+                value={editStrokeWidth}
+                onChange={handleStrokeWidthChange}
+                min="1"
+                max="20"
+                style={{
+                  width: '100%',
+                  padding: '4px 8px',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  fontSize: '13px',
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', marginBottom: '4px' }}>Fill Color</label>
+              <input
+                type="color"
+                value={editFill === 'transparent' ? '#ffffff' : editFill}
+                onChange={handleFillChange}
+                style={{
+                  width: '40px',
+                  height: '28px',
+                  border: '1px solid #ddd',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                }}
+              />
+            </div>
+          </div>
+        </foreignObject>
+      )}
+
+      {/* Resize handle (bottom right) */}
+      {isSelected && !isEditing && (
+        <g
+          transform={`translate(${shape.w - 16}, ${shape.h - 16})`}
+          style={{ cursor: 'se-resize' }}
+          onMouseDown={handleResizeMouseDown}
+        >
+          <path
+            d="M0 12 L12 12 M12 0 L12 12"
+            stroke="#1F9A83"
+            strokeWidth={2}
+            strokeLinecap="round"
+          />
+        </g>
+      )}
+    </g>
+  );
+}
