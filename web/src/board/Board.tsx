@@ -450,7 +450,7 @@ export function Board() {
       }
 
       // Bring to front (Ctrl+Shift+])
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === ']' && selectedId) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'BracketRight' && selectedId) {
         e.preventDefault();
         const maxZ = Math.max(...objects.map(o => o.zIndex), 0);
         board.updateObject(selectedId, { zIndex: maxZ + 1 });
@@ -458,7 +458,7 @@ export function Board() {
       }
 
       // Send to back (Ctrl+Shift+[)
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === '[' && selectedId) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'BracketLeft' && selectedId) {
         e.preventDefault();
         const minZ = Math.min(...objects.map(o => o.zIndex), 0);
         board.updateObject(selectedId, { zIndex: minZ - 1 });
