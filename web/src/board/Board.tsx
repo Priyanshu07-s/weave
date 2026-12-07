@@ -494,11 +494,11 @@ export function Board() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedId, objects, canUndo, canRedo, undo, redo, board]);
 
-  // Filter objects for rendering by type
-  const stickyNotes = objects.filter((obj) => obj.type === 'sticky');
-  const rectangles = objects.filter((obj) => obj.type === 'rectangle');
-  const ellipses = objects.filter((obj) => obj.type === 'ellipse');
-  const textObjects = objects.filter((obj) => obj.type === 'text');
+  // Deterministic render order: sort by zIndex then id (tiebreaker)
+  const sortedObjects = useMemo(
+    () => [...objects].sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id)),
+    [objects]
+  );
 
   // Connection status indicator colors
   const statusColors = {
@@ -642,55 +642,59 @@ export function Board() {
             })
           )}
 
-          {/* Sticky notes */}
-          {stickyNotes.map((note) => (
-            <StickyNoteComponent
-              key={note.id}
-              note={note}
-              boardId={boardId}
-              isSelected={selectedId === note.id}
-              onSelect={handleSelect}
-              onDragStart={handleDragStart}
-              onResizeStart={handleResizeStart}
-            />
-          ))}
-
-          {/* Rectangles */}
-          {rectangles.map((rect) => (
-            <RectangleComponent
-              key={rect.id}
-              shape={rect}
-              isSelected={selectedId === rect.id}
-              onSelect={handleSelect}
-              onDragStart={handleDragStart}
-              onResizeStart={handleResizeStart}
-            />
-          ))}
-
-          {/* Ellipses */}
-          {ellipses.map((ellipse) => (
-            <EllipseComponent
-              key={ellipse.id}
-              shape={ellipse}
-              isSelected={selectedId === ellipse.id}
-              onSelect={handleSelect}
-              onDragStart={handleDragStart}
-              onResizeStart={handleResizeStart}
-            />
-          ))}
-
-          {/* Text objects */}
-          {textObjects.map((textObj) => (
-            <TextObjectComponent
-              key={textObj.id}
-              textObj={textObj}
-              boardId={boardId}
-              isSelected={selectedId === textObj.id}
-              onSelect={handleSelect}
-              onDragStart={handleDragStart}
-              onResizeStart={handleResizeStart}
-            />
-          ))}
+          {/* All objects rendered in deterministic order (zIndex then id) */}
+          {sortedObjects.map((obj) => {
+            switch (obj.type) {
+              case 'sticky':
+                return (
+                  <StickyNoteComponent
+                    key={obj.id}
+                    note={obj as import('../board/types').StickyNote}
+                    boardId={boardId}
+                    isSelected={selectedId === obj.id}
+                    onSelect={handleSelect}
+                    onDragStart={handleDragStart}
+                    onResizeStart={handleResizeStart}
+                  />
+                );
+              case 'rectangle':
+                return (
+                  <RectangleComponent
+                    key={obj.id}
+                    shape={obj as import('../board/types').Rectangle}
+                    isSelected={selectedId === obj.id}
+                    onSelect={handleSelect}
+                    onDragStart={handleDragStart}
+                    onResizeStart={handleResizeStart}
+                  />
+                );
+              case 'ellipse':
+                return (
+                  <EllipseComponent
+                    key={obj.id}
+                    shape={obj as import('../board/types').Ellipse}
+                    isSelected={selectedId === obj.id}
+                    onSelect={handleSelect}
+                    onDragStart={handleDragStart}
+                    onResizeStart={handleResizeStart}
+                  />
+                );
+              case 'text':
+                return (
+                  <TextObjectComponent
+                    key={obj.id}
+                    textObj={obj as import('../board/types').TextObject}
+                    boardId={boardId}
+                    isSelected={selectedId === obj.id}
+                    onSelect={handleSelect}
+                    onDragStart={handleDragStart}
+                    onResizeStart={handleResizeStart}
+                  />
+                );
+              default:
+                return null;
+            }
+          })}
 
           {/* Remote cursors (rendered on top) */}
           {remoteCursors.map((presence) => (
