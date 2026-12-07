@@ -4,7 +4,7 @@
  * (This mirrors what the Hocuspocus server does in onLoadDocument/onStoreDocument)
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
 import * as Y from 'yjs';
 import { HocuspocusProvider } from '@hocuspocus/provider';
 import type { BoardObject, StickyNote } from '../types';
@@ -284,36 +284,115 @@ describe('Server Persistence Logic', () => {
   });
 
   describe('Real Hocuspocus Server Integration', () => {
-    // These tests require a real WebSocket environment (not jsdom).
-    // They are skipped in unit tests; run manually with a real server for full integration.
-    const TEST_SERVER_URL = (import.meta as any).env?.VITE_WS_URL || 'ws://localhost:1234';
+    let server: any;
+    let serverUrl: string;
+    let serverPort: number;
+    // Shared document updates map for server persistence
+    const documentUpdates = new Map<string, Uint8Array>();
 
-    it.skip('should sync two providers via real Hocuspocus server', async () => {
+    // Find a free port
+    async function getFreePort(): Promise<number> {
+      return new Promise((resolve) => {
+        const testServer = require('net').createServer();
+        testServer.listen(0, () => {
+          const port = (testServer.address() as any).port;
+          testServer.close(() => resolve(port));
+        });
+      });
+    }
+
+    beforeAll(async () => {
+      // Start Hocuspocus server on a random free port
+      serverPort = await getFreePort();
+      serverUrl = `ws://localhost:${serverPort}`;
+
+      const { Server } = await import('@hocuspocus/server');
+      const { Logger } = await import('@hocuspocus/extension-logger');
+
+      server = new Server({
+        port: serverPort,
+        extensions: [new Logger()],
+        async onLoadDocument(data: { documentName: string }) {
+          const { documentName } = data;
+          const doc = new Y.Doc();
+          const storedUpdate = documentUpdates.get(documentName);
+          if (storedUpdate) {
+            Y.applyUpdate(doc, storedUpdate);
+          }
+          return doc;
+        },
+        async onStoreDocument(data: { documentName: string; document: any }) {
+          const { documentName, document } = data;
+          const update = Y.encodeStateAsUpdate(document);
+          documentUpdates.set(documentName, update);
+        },
+      });
+
+      // server.listen() is synchronous, server starts immediately
+      server.listen();
+      // Small delay to ensure server is fully ready
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+
+    afterAll(async () => {
+      if (server) {
+        server.destroy();
+        // Small delay to ensure server is fully closed
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    });
+
+    // Wait for provider to sync (wait for 'synced' event with state=true)
+    async function waitForSync(provider: any, timeout = 10000): Promise<void> {
+      return new Promise((resolve) => {
+        // If already synced, resolve immediately
+        if (provider.synced === true) {
+          resolve();
+          return;
+        }
+        const handler = (data: { state: boolean }) => {
+          if (data.state === true) {
+            provider.off('synced', handler);
+            resolve();
+          }
+        };
+        provider.on('synced', handler);
+        // Timeout
+        setTimeout(() => {
+          provider.off('synced', handler);
+          resolve();
+        }, timeout);
+      });
+    }
+
+    it('should sync two providers via real Hocuspocus server', async () => {
       const boardId = `real-sync-${Date.now()}`;
 
       // Provider 1
       const doc1 = new Y.Doc();
       const objects1 = doc1.getMap<BoardObject>('objects');
       const provider1 = new HocuspocusProvider({
-        url: TEST_SERVER_URL,
+        url: serverUrl,
         name: boardId,
         document: doc1,
       });
+      provider1.connect();
 
       // Provider 2
       const doc2 = new Y.Doc();
       const objects2 = doc2.getMap<BoardObject>('objects');
       const provider2 = new HocuspocusProvider({
-        url: TEST_SERVER_URL,
+        url: serverUrl,
         name: boardId,
         document: doc2,
       });
+      provider2.connect();
 
       try {
         // Wait for both to sync
         await Promise.all([
-          new Promise<void>((resolve) => provider1.on('sync', (synced: boolean) => synced && resolve())),
-          new Promise<void>((resolve) => provider2.on('sync', (synced: boolean) => synced && resolve())),
+          waitForSync(provider1, 10000),
+          waitForSync(provider2, 10000),
         ]);
 
         // Provider 1 creates an object
@@ -324,11 +403,11 @@ describe('Server Persistence Logic', () => {
           });
         }, 'p1');
 
-        // Wait for sync to propagate
+        // Wait for sync to propagate - wait for object to appear in doc2
         await new Promise<void>((resolve) => {
           const check = () => {
             if (objects2.has('real-obj')) resolve();
-            else setTimeout(check, 50);
+            else setTimeout(check, 10);
           };
           check();
         });
@@ -349,7 +428,7 @@ describe('Server Persistence Logic', () => {
           const check = () => {
             const obj1 = objects1.get('real-obj') as StickyNote | undefined;
             if (obj1?.text === 'Edited by Provider 2') resolve();
-            else setTimeout(check, 50);
+            else setTimeout(check, 10);
           };
           check();
         });
@@ -363,7 +442,7 @@ describe('Server Persistence Logic', () => {
         doc1.destroy();
         doc2.destroy();
       }
-    });
+    }, 20000);
   });
 
   describe('State Restore After Disconnect', () => {

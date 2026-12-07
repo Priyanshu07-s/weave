@@ -25,3 +25,7 @@ Object.defineProperty(window, 'matchMedia', {
     dispatchEvent: vi.fn(),
   })),
 })
+
+// WebSocket polyfill for Node.js environment
+import { WebSocket } from 'ws';
+global.WebSocket = WebSocket as any;
