@@ -289,6 +289,8 @@ describe('Server Persistence Logic', () => {
     let serverPort: number;
     // Shared document updates map for server persistence
     const documentUpdates = new Map<string, Uint8Array>();
+    // Track providers for cleanup
+    const activeProviders: Array<{ provider: any; doc: Y.Doc }> = [];
 
     // Find a free port
     async function getFreePort(): Promise<number> {
@@ -335,6 +337,33 @@ describe('Server Persistence Logic', () => {
     });
 
     afterAll(async () => {
+      // Disconnect and destroy all providers before closing server
+      for (const { provider, doc } of activeProviders) {
+        provider.disconnect();
+        // Wait for disconnect to complete - wait for 'close' or 'status' event
+        await new Promise<void>((resolve) => {
+          const handler = () => {
+            provider.off('close', handler);
+            provider.off('status', handler);
+            resolve();
+          };
+          provider.on('close', handler);
+          provider.on('status', handler);
+          // Fallback timeout
+          setTimeout(() => {
+            provider.off('close', handler);
+            provider.off('status', handler);
+            resolve();
+          }, 1000);
+        });
+        provider.destroy();
+        doc.destroy();
+      }
+      activeProviders.length = 0;
+
+      // Wait a bit more to ensure all websocket connections are fully closed
+      await new Promise(resolve => setTimeout(resolve, 200));
+
       if (server) {
         server.destroy();
         // Small delay to ensure server is fully closed
@@ -376,6 +405,7 @@ describe('Server Persistence Logic', () => {
         name: boardId,
         document: doc1,
       });
+      activeProviders.push({ provider: provider1, doc: doc1 });
       provider1.connect();
 
       // Provider 2
@@ -386,6 +416,7 @@ describe('Server Persistence Logic', () => {
         name: boardId,
         document: doc2,
       });
+      activeProviders.push({ provider: provider2, doc: doc2 });
       provider2.connect();
 
       try {
@@ -437,12 +468,7 @@ describe('Server Persistence Logic', () => {
         const obj1 = objects1.get('real-obj') as StickyNote | undefined;
         expect(obj1?.text).toBe('Edited by Provider 2');
       } finally {
-        provider1.disconnect();
-        provider2.disconnect();
-        provider1.destroy();
-        provider2.destroy();
-        doc1.destroy();
-        doc2.destroy();
+        // Providers will be cleaned up in afterAll
       }
     }, 20000);
   });
