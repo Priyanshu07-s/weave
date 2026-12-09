@@ -66,6 +66,9 @@ export function connectToServer(boardId: string): HocuspocusProvider {
   return providerInstance;
 }
 
+// Track known remote users to detect join/leave
+const knownRemoteUsers = new Map<number, { id: string; name: string; color: string; lightColor: string }>();
+
 /**
  * Set up Yjs Awareness for presence
  */
@@ -90,6 +93,43 @@ function setupAwareness(provider: HocuspocusProvider): void {
   // Initialize cursor/selection state
   awareness.setLocalStateField('cursor', null);
   awareness.setLocalStateField('selection', null);
+
+  // Track known remote user clientIDs and their info
+  knownRemoteUsers.clear();
+  awareness.getStates().forEach((state, clientId) => {
+    if (clientId !== awareness.clientID && state.user) {
+      knownRemoteUsers.set(clientId, state.user as { id: string; name: string; color: string; lightColor: string });
+    }
+  });
+
+  // Listen for awareness changes to detect join/leave
+  awareness.on('change', () => {
+    const currentUsers = new Map<number, { id: string; name: string; color: string; lightColor: string }>();
+    awareness.getStates().forEach((state, clientId) => {
+      if (clientId !== awareness.clientID && state.user) {
+        currentUsers.set(clientId, state.user as { id: string; name: string; color: string; lightColor: string });
+      }
+    });
+
+    // Detect joins (new users)
+    currentUsers.forEach((user, clientId) => {
+      if (!knownRemoteUsers.has(clientId)) {
+        emitUserEvent('join', user);
+      }
+    });
+
+    // Detect leaves (users no longer present)
+    knownRemoteUsers.forEach((user, clientId) => {
+      if (!currentUsers.has(clientId)) {
+        emitUserEvent('leave', user);
+      }
+    });
+
+    knownRemoteUsers.clear();
+    currentUsers.forEach((user, clientId) => {
+      knownRemoteUsers.set(clientId, user);
+    });
+  });
 }
 
 /**
@@ -159,6 +199,28 @@ export function getRemotePresence(): Array<{
   });
 
   return result;
+}
+
+// Callback type for user join/leave events
+type UserEventCallback = (event: { type: 'join' | 'leave'; user: { id: string; name: string; color: string; lightColor: string } }) => void;
+
+const userEventCallbacks: Set<UserEventCallback> = new Set();
+
+/**
+ * Subscribe to user join/leave events
+ */
+export function onUserEvent(callback: UserEventCallback): () => void {
+  userEventCallbacks.add(callback);
+  return () => {
+    userEventCallbacks.delete(callback);
+  };
+}
+
+/**
+ * Emit user join/leave event
+ */
+function emitUserEvent(type: 'join' | 'leave', user: { id: string; name: string; color: string; lightColor: string }): void {
+  userEventCallbacks.forEach(cb => cb({ type, user }));
 }
 
 /**

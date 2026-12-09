@@ -12,6 +12,8 @@
   "dependencies": {
     "@hocuspocus/extension-logger": "^4.9.0",
     "@hocuspocus/server": "^4.9.0",
+    "mongodb": "^7.10.0",
+    "y-indexeddb": "^9.0.12",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

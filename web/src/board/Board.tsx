@@ -17,11 +17,14 @@ import {
   useBoardObjects,
   useUndoRedo,
   getBoard,
+  type StickyNote,
 } from '../board';
 import { connectToServer, getConnectionStatus, onConnectionStatusChange, updateCursorPosition, updateSelection, getRemotePresence, onAwarenessChange } from '../board/provider';
+import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOfflineStateChange, forceSync } from '../board/offline';
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
+import { RoadmapPanel, RoadmapButton } from '../roadmap/Roadmap';
 
 export function Board() {
   const { boardId } = useParams<{ boardId: string }>();
@@ -73,12 +76,30 @@ export function Board() {
     }
   }, []);
 
+  // Offline state
+  const [offlineState, setOfflineState] = useState(getOfflineState());
+
+  // Roadmap state
+  const [showRoadmap, setShowRoadmap] = useState(false);
+  const stickyNotes = useMemo(() => objects.filter((o): o is StickyNote => o.type === 'sticky'), [objects]);
+
+  // Handle converting sticky note to roadmap item
+  const handleConvertToRoadmap = useCallback((noteId: string) => {
+    const note = objects.find((o) => o.id === noteId);
+    if (note) {
+      board.deleteObject(noteId);
+    }
+  }, [objects, board]);
+
   // Connect to Hocuspocus server
   useEffect(() => {
     connectToServer(boardId);
+    initOfflinePersistence(boardId);
+    initOnlineDetection();
 
     // Set initial status
     setConnectionStatus(getConnectionStatus().status);
+    setOfflineState(getOfflineState());
 
     // Subscribe to status changes
     const unsubscribeStatus = onConnectionStatusChange((status) => {
@@ -90,12 +111,18 @@ export function Board() {
       setRemotePresence(getRemotePresence());
     });
 
+    // Subscribe to offline state changes
+    const unsubscribeOffline = onOfflineStateChange((state) => {
+      setOfflineState(state);
+    });
+
     // Initialize remote presence
     setRemotePresence(getRemotePresence());
 
     return () => {
       unsubscribeStatus();
       unsubscribeAwareness();
+      unsubscribeOffline();
     };
   }, [boardId]);
 
@@ -245,11 +272,14 @@ export function Board() {
     [transform.scale, board]
   );
 
-  // Drag end handler
+  // Drag end handler (shared for mouseup, pointerup, pointercancel, blur)
   const handleDragEnd = useCallback(() => {
     draggingId.current = null;
     window.removeEventListener('mousemove', handleDragMove);
     window.removeEventListener('mouseup', handleDragEnd);
+    window.removeEventListener('pointerup', handleDragEnd);
+    window.removeEventListener('pointercancel', handleDragEnd);
+    window.removeEventListener('blur', handleDragEnd);
     if (rafId.current) {
       cancelAnimationFrame(rafId.current);
       rafId.current = null;
@@ -280,9 +310,12 @@ export function Board() {
       // Begin gesture batching for single undo step
       board.beginGesture();
 
-      // Attach global drag listeners
+      // Attach global drag listeners (mouseup, pointerup, pointercancel, blur)
       window.addEventListener('mousemove', handleDragMove);
       window.addEventListener('mouseup', handleDragEnd);
+      window.addEventListener('pointerup', handleDragEnd);
+      window.addEventListener('pointercancel', handleDragEnd);
+      window.addEventListener('blur', handleDragEnd);
     },
     [objects, handleDragMove, handleDragEnd, board]
   );
@@ -370,6 +403,9 @@ export function Board() {
         draggingId.current = null;
         window.removeEventListener('mousemove', handleResizeMove);
         window.removeEventListener('mouseup', handleResizeEnd);
+        window.removeEventListener('pointerup', handleResizeEnd);
+        window.removeEventListener('pointercancel', handleResizeEnd);
+        window.removeEventListener('blur', handleResizeEnd);
         if (rafId.current) {
           cancelAnimationFrame(rafId.current);
           rafId.current = null;
@@ -389,6 +425,9 @@ export function Board() {
 
       window.addEventListener('mousemove', handleResizeMove);
       window.addEventListener('mouseup', handleResizeEnd);
+      window.addEventListener('pointerup', handleResizeEnd);
+      window.addEventListener('pointercancel', handleResizeEnd);
+      window.addEventListener('blur', handleResizeEnd);
     },
     [objects, transform.scale, board]
   );
@@ -611,6 +650,10 @@ export function Board() {
         currentColor={selectedColor}
       >
         <AvatarStack users={avatarUsers} maxVisible={5} size={28} />
+        <RoadmapButton
+          stickyNotes={stickyNotes}
+          onOpenRoadmap={() => setShowRoadmap(true)}
+        />
       </Toolbar>
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>
         <Canvas
@@ -707,14 +750,14 @@ export function Board() {
           ))}
         </Canvas>
       </div>
-      <div className="board-status" style={{ padding: '8px 16px', fontSize: '12px', color: '#666', borderTop: '1px solid #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+      <div className="board-status" style={{ padding: '8px 16px', fontSize: '12px', color: '#666', borderTop: '1px solid #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <span>Objects: {objects.length}</span>
           <span>Zoom: {Math.round(transform.scale * 100)}%</span>
           <span>Tool: {activeTool}</span>
           {selectedId && <span>Selected: {selectedId.slice(0, 8)}...</span>}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span
             style={{
               color: statusColors[connectionStatus],
@@ -723,8 +766,50 @@ export function Board() {
           >
             {statusLabels[connectionStatus]}
           </span>
+          {/* Offline/Sync Status */}
+          {!offlineState.isOnline && (
+            <span style={{ color: '#FF6B6B', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>●</span> Offline
+            </span>
+          )}
+          {offlineState.isOnline && offlineState.isSyncing && (
+            <span style={{ color: '#F0A500', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>◐</span> Syncing...
+            </span>
+          )}
+          {offlineState.isOnline && !offlineState.isSyncing && offlineState.lastSynced && (
+            <span style={{ color: '#1F9A83', fontSize: '11px' }}>
+              Last synced: {new Date(offlineState.lastSynced).toLocaleTimeString()}
+            </span>
+          )}
+          {offlineState.pendingChanges > 0 && offlineState.isOnline && !offlineState.isSyncing && (
+            <button
+              onClick={forceSync}
+              disabled={offlineState.isSyncing}
+              style={{
+                padding: '4px 8px',
+                fontSize: '11px',
+                background: '#1F9A83',
+                color: 'white',
+                border: 'none',
+                borderRadius: '4px',
+                cursor: offlineState.isSyncing ? 'not-allowed' : 'pointer',
+                opacity: offlineState.isSyncing ? 0.6 : 1,
+              }}
+            >
+              Sync ({offlineState.pendingChanges})
+            </button>
+          )}
         </div>
       </div>
+      {showRoadmap && (
+        <RoadmapPanel
+          boardId={boardId}
+          stickyNotes={stickyNotes}
+          onConvertToRoadmap={handleConvertToRoadmap}
+          onClose={() => setShowRoadmap(false)}
+        />
+      )}
     </div>
   );
 }

@@ -337,33 +337,24 @@ describe('Server Persistence Logic', () => {
     });
 
     afterAll(async () => {
-      // Disconnect and destroy all providers before closing server
-      for (const { provider, doc } of activeProviders) {
+      // First disconnect all providers to gracefully close WebSockets
+      for (const { provider } of activeProviders) {
         provider.disconnect();
-        // Wait for disconnect to complete - wait for 'close' or 'status' event
-        await new Promise<void>((resolve) => {
-          const handler = () => {
-            provider.off('close', handler);
-            provider.off('status', handler);
-            resolve();
-          };
-          provider.on('close', handler);
-          provider.on('status', handler);
-          // Fallback timeout
-          setTimeout(() => {
-            provider.off('close', handler);
-            provider.off('status', handler);
-            resolve();
-          }, 1000);
-        });
+      }
+      // Wait for disconnect to process
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      // Then destroy all providers to stop their retry logic completely
+      for (const { provider, doc } of activeProviders) {
         provider.destroy();
         doc.destroy();
       }
       activeProviders.length = 0;
 
-      // Wait a bit more to ensure all websocket connections are fully closed
-      await new Promise(resolve => setTimeout(resolve, 200));
+      // Wait for all provider cleanup to complete and retry logic to stop
+      await new Promise(resolve => setTimeout(resolve, 500));
 
+      // Then destroy server
       if (server) {
         server.destroy();
         // Small delay to ensure server is fully closed
@@ -404,6 +395,9 @@ describe('Server Persistence Logic', () => {
         url: serverUrl,
         name: boardId,
         document: doc1,
+        // Disable retry logic for tests to prevent WebSocket errors on cleanup
+        // @ts-expect-error - maxAttempts is a valid runtime option but not in types
+        maxAttempts: 1,
       });
       activeProviders.push({ provider: provider1, doc: doc1 });
       provider1.connect();
@@ -415,6 +409,9 @@ describe('Server Persistence Logic', () => {
         url: serverUrl,
         name: boardId,
         document: doc2,
+        // Disable retry logic for tests to prevent WebSocket errors on cleanup
+        // @ts-expect-error - maxAttempts is a valid runtime option but not in types
+        maxAttempts: 1,
       });
       activeProviders.push({ provider: provider2, doc: doc2 });
       provider2.connect();
@@ -468,7 +465,21 @@ describe('Server Persistence Logic', () => {
         const obj1 = objects1.get('real-obj') as StickyNote | undefined;
         expect(obj1?.text).toBe('Edited by Provider 2');
       } finally {
-        // Providers will be cleaned up in afterAll
+        // Clean up providers immediately after test to stop retry logic
+        // Disconnect first to gracefully close WebSocket, then destroy
+        provider1.disconnect();
+        provider2.disconnect();
+        // Wait a bit for disconnect to process
+        await new Promise(resolve => setTimeout(resolve, 100));
+        provider1.destroy();
+        doc1.destroy();
+        provider2.destroy();
+        doc2.destroy();
+        // Remove from activeProviders since we cleaned up manually
+        const idx1 = activeProviders.findIndex(p => p.provider === provider1);
+        const idx2 = activeProviders.findIndex(p => p.provider === provider2);
+        if (idx1 !== -1) activeProviders.splice(idx1, 1);
+        if (idx2 !== -1) activeProviders.splice(idx2, 1);
       }
     }, 20000);
   });

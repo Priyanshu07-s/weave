@@ -1,0 +1,95 @@
+# Weave: Multiplayer Canvas with AI
+
+Real-time collaborative infinite canvas. Several users edit one board live; edits survive offline/reconnect and converge; an AI action organizes selected sticky notes into a roadmap layout that the user previews and accepts.
+
+Spec: @docs/PRD.md (source of truth). This file overrides docs/TASKS.md where they disagree (TASKS.md is outdated).
+
+## CURRENT STATUS (update after every step)
+
+DONE:
+- Days 1-6: infinite SVG canvas (pan/zoom/grid), sticky/rectangle/ellipse/text objects, 4-corner resize with zoom compensation, duplicate, color, z-order, shortcuts, per-user undo/redo (one undo step per gesture)
+- Real-time sync (Yjs + Hocuspocus), per-board docs, /board/:id routing, connection status
+- Presence: cursors, selection highlights, avatar stack, per-tab identity
+- Persistence (MongoDB) and offline (y-indexeddb): CODE EXISTS, must be verified by manual test
+
+IN PROGRESS / NEXT (in this order):
+1. Commit everything. Tag day-8-persistence. Fix test teardown (zero "Unhandled Errors").
+2. REAL AI feature "Organize with AI" (see AI section). The old Kanban "roadmap" panel is NOT the AI feature; remove it.
+3. Real tests with recorded numbers (see Testing section)
+4. Deploy, README, demo video
+
+OUT OF SCOPE (do NOT build, do NOT suggest): join/leave toasts, connectors, multi-select, auth/login, board listing/dashboard, rich text, templates, export, comments, version history, new object types. If you think something is needed, ASK first.
+
+## Stack
+
+React 19 + TypeScript (strict) + Vite, SVG rendering | Yjs (Y.Doc is the source of truth) | y-indexeddb (offline) | Hocuspocus server (Node + TS) | MongoDB Atlas (Yjs binary updates) | Claude API (server only) | Vitest | zod for validation.
+
+## Architecture rules (never violate)
+
+1. All board content lives in the Yjs doc: `objects` (Y.Map of nested Y.Maps per object) and `meta`. React renders FROM the doc; no parallel state copy.
+2. Presence (cursor, selection, name, color) uses Yjs awareness only, never the doc, never stored.
+3. Local-first: edits apply to the local doc immediately; never wait on the server to render.
+4. Each client and the server hold their OWN copy of the doc and exchange updates (CRDT). Never describe it as a "shared instance".
+5. Undo is per-user: UndoManager tracks only the local origin. Remote edits are never undone by me. One drag/resize gesture = one undo step.
+6. Render order is deterministic: sort by zIndex, then by id.
+7. Delete wins over a concurrent edit of the same object (PRD C6). Document it in the README.
+8. AI never writes to the board directly: propose -> preview -> user accepts -> ONE transaction (one undo removes it all).
+
+## AI feature spec (PRD 6.1)
+
+- Server endpoint `POST /api/ai/organize`. Input: selected notes as compact JSON `[{id,type,text,x,y}]`. Limits: max 40 notes, ~8 KB text, per-IP rate limit (5/min).
+- Calls the Claude API from the server. Model from env `AI_MODEL` (default `claude-sonnet-5-5`). Key from `ANTHROPIC_API_KEY` (never in the client, never committed).
+- Prompt demands JSON only. Output validated with zod: `columns: [{title, noteIds[]}]`. Invalid -> retry once -> clear error. Unknown/duplicate note ids are dropped.
+- Client: "Organize with AI" button (needs 2+ notes selected), loading/error states, ghost-object preview layer (NOT written to the doc), Accept / Discard.
+- Accept moves existing notes into columns and adds column title text objects, in one transaction with the local origin.
+- Tests mock the Anthropic client. Never call the real API in tests.
+
+## Security and robustness (interview-relevant, do these)
+
+- API keys only in server `.env`; `.env` gitignored; `.env.example` complete (MONGODB_URI, ANTHROPIC_API_KEY, AI_MODEL, PORT, VITE_WS_URL, ALLOWED_ORIGINS).
+- Validate every external input (AI request body, AI response, board id format). Board ids are unguessable (nanoid, 21 chars).
+- Rate-limit AI; cap request size; cap WebSocket message size; limit objects per board (e.g. 5,000).
+- Restrict CORS/WebSocket origins via env in production.
+- Graceful shutdown: flush pending document stores to MongoDB before exit.
+- Debounced persistence (do not write to Mongo on every keystroke).
+- No secrets in logs or error messages.
+
+## Testing and measured results (resume numbers must come from here)
+
+Record real results in `docs/RESULTS.md` (date, machine, method, number). Required tests:
+1. Convergence: 3 clients, random concurrent edits (seeded), identical final state.
+2. Offline: disconnect one client, edit on all, reconnect, identical state and no lost edits.
+3. Load: scripted clients (5+ editors) on one board with 1,000+ objects through a real Hocuspocus server; measure remote propagation latency (p50/p95) over real WebSocket, with many samples.
+4. Persistence: restart the server, board restored from MongoDB.
+5. AI: 20 sample boards with a mocked and a few real calls; report schema-valid rate.
+Never write a number in README or resume that is not in RESULTS.md. In-process Yjs micro-benchmarks do not count as latency.
+
+## Working rules (stop the drift)
+
+- Do ONLY what the current prompt asks. Do not add features, toasts, panels or "improvements" on your own.
+- Do not start dev servers or background processes. I run them myself.
+- Run tests with `npx vitest run` (never watch mode). Zero "Unhandled Errors" is required: await `provider.destroy()` for every provider before `server.destroy()`. Do not call test errors "expected".
+- Never mark something done without evidence. Reports must give: files changed, test names, pass/skip counts, git tags. Say clearly what is NOT done.
+- Do not call something "AI" unless it calls a model.
+- Commit after each step with conventional commits. Tags: day-6-editor, day-8-persistence, day-10-ai, day-12-tests, v1.0.
+- After finishing, update the CURRENT STATUS section of this file.
+- Keep files small, typed, no `any` (add `vite-env.d.ts` for `import.meta.env`). Move large UI out of utility files.
+
+## Commands
+
+```
+cd server && npm run dev          # Hocuspocus + API (port 1234)
+cd web && npm run dev             # Vite
+cd web && npx vitest run          # tests (run once)
+npm run typecheck                 # tsc --noEmit
+```
+
+## Repo layout
+
+```
+weave/
+  CLAUDE.md  README.md
+  docs/PRD.md  docs/TASKS.md (outdated)  docs/RESULTS.md
+  web/src/{board,canvas,objects,toolbar}/
+  server/src/index.ts
+```
