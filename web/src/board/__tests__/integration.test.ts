@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
 import * as Y from 'yjs';
 import { HocuspocusProvider } from '@hocuspocus/provider';
+import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import type { BoardObject, StickyNote } from '../types';
 
 // Simulated server-side persistence store (same as server/src/index.ts)
@@ -303,6 +304,20 @@ describe('Server Persistence Logic', () => {
       });
     }
 
+    // Cleanup function for a provider - MUST be called to stop retry logic
+    async function cleanupProvider(provider: any, doc: Y.Doc): Promise<void> {
+      // Detach provider (disconnects websocket and cleans up)
+      provider.detach();
+      // Wait for disconnect to process
+      await new Promise(resolve => setTimeout(resolve, 100));
+      // Destroy websocket provider directly to stop retry logic
+      if (provider.configuration?.websocketProvider) {
+        provider.configuration.websocketProvider.destroy();
+      }
+      // Destroy Y.Doc
+      doc.destroy();
+    }
+
     beforeAll(async () => {
       // Start Hocuspocus server on a random free port
       serverPort = await getFreePort();
@@ -337,17 +352,14 @@ describe('Server Persistence Logic', () => {
     });
 
     afterAll(async () => {
-      // First disconnect all providers to gracefully close WebSockets
-      for (const { provider } of activeProviders) {
-        provider.disconnect();
-      }
-      // Wait for disconnect to process
-      await new Promise(resolve => setTimeout(resolve, 200));
-
-      // Then destroy all providers to stop their retry logic completely
+      // Clean up all providers first - this MUST happen before server.destroy()
+      // because providers may try to reconnect otherwise
       for (const { provider, doc } of activeProviders) {
-        provider.destroy();
-        doc.destroy();
+        try {
+          await cleanupProvider(provider, doc);
+        } catch (error) {
+          console.error('Error cleaning up provider:', error);
+        }
       }
       activeProviders.length = 0;
 
@@ -391,30 +403,34 @@ describe('Server Persistence Logic', () => {
       // Provider 1
       const doc1 = new Y.Doc();
       const objects1 = doc1.getMap<BoardObject>('objects');
-      const provider1 = new HocuspocusProvider({
+      const websocketProvider1 = new HocuspocusProviderWebsocket({
         url: serverUrl,
-        name: boardId,
-        document: doc1,
-        // Disable retry logic for tests to prevent WebSocket errors on cleanup
-        // @ts-expect-error - maxAttempts is a valid runtime option but not in types
+        autoConnect: true,
         maxAttempts: 1,
       });
+      const provider1 = new HocuspocusProvider({
+        name: boardId,
+        document: doc1,
+        websocketProvider: websocketProvider1,
+      });
+      provider1.attach(); // Must attach manually when passing websocketProvider
       activeProviders.push({ provider: provider1, doc: doc1 });
-      provider1.connect();
 
       // Provider 2
       const doc2 = new Y.Doc();
       const objects2 = doc2.getMap<BoardObject>('objects');
-      const provider2 = new HocuspocusProvider({
+      const websocketProvider2 = new HocuspocusProviderWebsocket({
         url: serverUrl,
-        name: boardId,
-        document: doc2,
-        // Disable retry logic for tests to prevent WebSocket errors on cleanup
-        // @ts-expect-error - maxAttempts is a valid runtime option but not in types
+        autoConnect: true,
         maxAttempts: 1,
       });
+      const provider2 = new HocuspocusProvider({
+        name: boardId,
+        document: doc2,
+        websocketProvider: websocketProvider2,
+      });
+      provider2.attach(); // Must attach manually when passing websocketProvider
       activeProviders.push({ provider: provider2, doc: doc2 });
-      provider2.connect();
 
       try {
         // Wait for both to sync
@@ -466,20 +482,14 @@ describe('Server Persistence Logic', () => {
         expect(obj1?.text).toBe('Edited by Provider 2');
       } finally {
         // Clean up providers immediately after test to stop retry logic
-        // Disconnect first to gracefully close WebSocket, then destroy
-        provider1.disconnect();
-        provider2.disconnect();
-        // Wait a bit for disconnect to process
-        await new Promise(resolve => setTimeout(resolve, 100));
-        provider1.destroy();
-        doc1.destroy();
-        provider2.destroy();
-        doc2.destroy();
         // Remove from activeProviders since we cleaned up manually
         const idx1 = activeProviders.findIndex(p => p.provider === provider1);
         const idx2 = activeProviders.findIndex(p => p.provider === provider2);
         if (idx1 !== -1) activeProviders.splice(idx1, 1);
         if (idx2 !== -1) activeProviders.splice(idx2, 1);
+
+        await cleanupProvider(provider1, doc1);
+        await cleanupProvider(provider2, doc2);
       }
     }, 20000);
   });

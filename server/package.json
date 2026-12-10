@@ -7,14 +7,16 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check": "tsx scripts/check-connections.ts"
   },
   "dependencies": {
     "@hocuspocus/extension-logger": "^4.9.0",
     "@hocuspocus/server": "^4.9.0",
     "mongodb": "^7.10.0",
     "y-indexeddb": "^9.0.12",
-    "yjs": "^13.6.33"
+    "yjs": "^13.6.33",
+    "dotenv": "^16.4.5"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

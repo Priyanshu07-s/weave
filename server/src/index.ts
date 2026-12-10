@@ -8,14 +8,26 @@ import { Server } from '@hocuspocus/server';
 import { Logger } from '@hocuspocus/extension-logger';
 import * as Y from 'yjs';
 import { MongoClient, Db } from 'mongodb';
+import 'dotenv/config';
 
 // MongoDB connection
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017';
+const MONGODB_URI = process.env.MONGODB_URI;
 const MONGODB_DB = process.env.MONGODB_DB || 'weave';
-const COLLECTION_NAME = 'documents';
+const COLLECTION_NAME = 'boards';
+
+// Validate required environment variables
+if (!MONGODB_URI) {
+  console.error('ERROR: MONGODB_URI environment variable is required but not set');
+  console.error('Please create server/.env with MONGODB_URI=mongodb://...');
+  process.exit(1);
+}
 
 let mongoClient: MongoClient | null = null;
 let db: Db | null = null;
+
+// Debounced persistence
+const pendingStores = new Map<string, { update: Uint8Array; timeout: ReturnType<typeof setTimeout> }>();
+const STORE_DEBOUNCE_MS = 2000;
 
 /**
  * Connect to MongoDB
@@ -27,9 +39,9 @@ async function connectMongo(): Promise<void> {
     db = mongoClient.db(MONGODB_DB);
 
     // Create index for faster lookups
-    await db.collection(COLLECTION_NAME).createIndex({ documentName: 1 }, { unique: true });
+    await db.collection(COLLECTION_NAME).createIndex({ _id: 1 }, { unique: true });
 
-    console.log(`Connected to MongoDB: ${MONGODB_URI}/${MONGODB_DB}`);
+    console.log(`Connected to MongoDB: ${MONGODB_URI.replace(/\/\/[^:]+:[^@]+@/, '//****:****@')}/${MONGODB_DB}`);
   } catch (error) {
     console.error('Failed to connect to MongoDB:', error);
     throw error;
@@ -37,9 +49,20 @@ async function connectMongo(): Promise<void> {
 }
 
 /**
- * Close MongoDB connection
+ * Close MongoDB connection - flushes pending stores first
  */
 async function closeMongo(): Promise<void> {
+  // Flush all pending debounced stores
+  for (const [documentName, { update }] of pendingStores) {
+    try {
+      await storeDocumentToMongo(documentName, update);
+      console.log(`Flushed pending store for: ${documentName}`);
+    } catch (error) {
+      console.error(`Failed to flush store for ${documentName}:`, error);
+    }
+  }
+  pendingStores.clear();
+
   if (mongoClient) {
     await mongoClient.close();
     mongoClient = null;
@@ -54,7 +77,7 @@ async function closeMongo(): Promise<void> {
 async function loadDocumentFromMongo(documentName: string): Promise<Uint8Array | null> {
   if (!db) return null;
 
-  const doc = await db.collection(COLLECTION_NAME).findOne({ documentName });
+  const doc = await db.collection(COLLECTION_NAME).findOne({ _id: documentName });
   if (doc && doc.update) {
     return doc.update;
   }
@@ -62,16 +85,15 @@ async function loadDocumentFromMongo(documentName: string): Promise<Uint8Array |
 }
 
 /**
- * Store document to MongoDB
+ * Store document to MongoDB (debounced)
  */
 async function storeDocumentToMongo(documentName: string, update: Uint8Array): Promise<void> {
   if (!db) return;
 
   await db.collection(COLLECTION_NAME).updateOne(
-    { documentName },
+    { _id: documentName },
     {
       $set: {
-        documentName,
         update,
         updatedAt: new Date()
       }
@@ -80,9 +102,34 @@ async function storeDocumentToMongo(documentName: string, update: Uint8Array): P
   );
 }
 
+/**
+ * Debounced store - queues writes to avoid hitting MongoDB on every keystroke
+ */
+function debouncedStore(documentName: string, update: Uint8Array): void {
+  // Clear existing timeout for this document
+  const existing = pendingStores.get(documentName);
+  if (existing) {
+    clearTimeout(existing.timeout);
+  }
+
+  // Set new timeout
+  const timeout = setTimeout(async () => {
+    try {
+      await storeDocumentToMongo(documentName, update);
+      console.log(`Stored document to MongoDB: ${documentName}`);
+    } catch (error) {
+      console.error(`Failed to store document ${documentName}:`, error);
+    } finally {
+      pendingStores.delete(documentName);
+    }
+  }, STORE_DEBOUNCE_MS);
+
+  pendingStores.set(documentName, { update, timeout });
+}
+
 // Create server instance
 const server = new Server({
-  port: 1234,
+  port: parseInt(process.env.PORT || '1234', 10),
   // Extensions
   extensions: [
     new Logger(),
@@ -105,14 +152,14 @@ const server = new Server({
 
     return doc;
   },
-  // Handle document save (persistence)
+  // Handle document save (persistence) - debounced
   async onStoreDocument(data) {
     const { documentName, document } = data;
-    console.log(`Storing document to MongoDB: ${documentName}`);
+    console.log(`Queueing document store to MongoDB: ${documentName}`);
 
     // Encode the full document state as an update
     const update = Y.encodeStateAsUpdate(document);
-    await storeDocumentToMongo(documentName, update);
+    debouncedStore(documentName, update);
   },
   // Handle connection stats
   async onChange(data) {
