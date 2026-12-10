@@ -247,19 +247,21 @@ export function getProvider(): HocuspocusProvider | null {
 
 /**
  * Get the connection status
+ * "Connected" only after provider has synced (providerInstance.isSynced === true)
+ * Otherwise "Connecting..." while connecting or waiting for sync
  */
 export function getConnectionStatus(): ProviderStatus {
   if (!providerInstance) {
     return { status: 'offline' };
   }
 
-  // @ts-expect-error - accessing internal state
-  if (providerInstance.ws?.readyState === WebSocket.OPEN) {
+  // Connected means WebSocket is open AND document is synced
+  if (providerInstance.isSynced) {
     return { status: 'connected' };
   }
 
   // @ts-expect-error - accessing internal state
-  if (providerInstance.ws?.readyState === WebSocket.CONNECTING) {
+  if (providerInstance.ws?.readyState === WebSocket.OPEN || providerInstance.ws?.readyState === WebSocket.CONNECTING) {
     return { status: 'connecting' };
   }
 
@@ -268,6 +270,7 @@ export function getConnectionStatus(): ProviderStatus {
 
 /**
  * Subscribe to connection status changes
+ * Listens to 'status', 'synced', 'sync' events to update when sync completes
  */
 export function onConnectionStatusChange(
   callback: (status: ProviderStatus) => void
@@ -276,14 +279,19 @@ export function onConnectionStatusChange(
     return () => {};
   }
 
-  const handler = (event: { status: string }) => {
-    callback({ status: event.status as ProviderStatus['status'] });
+  const handler = () => {
+    callback(getConnectionStatus());
   };
 
   providerInstance.on('status', handler);
+  // Listen for sync completion events
+  providerInstance.on('synced', handler);
+  providerInstance.on('sync', handler);
 
   return () => {
     providerInstance?.off('status', handler);
+    providerInstance?.off('synced', handler);
+    providerInstance?.off('sync', handler);
   };
 }
 

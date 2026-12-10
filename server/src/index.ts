@@ -4,21 +4,43 @@
  * MongoDB persistence for document storage
  */
 
-import { Server } from '@hocuspocus/server';
-import { Logger } from '@hocuspocus/extension-logger';
-import * as Y from 'yjs';
-import { MongoClient, Db } from 'mongodb';
-import 'dotenv/config';
+import { Server } from "@hocuspocus/server";
+import { Logger } from "@hocuspocus/extension-logger";
+import * as Y from "yjs";
+import { MongoClient, Db } from "mongodb";
+import "dotenv/config";
+
+declare const console: {
+  log(...data: unknown[]): void;
+  error(...data: unknown[]): void;
+};
+
+declare const process: {
+  env: Record<string, string | undefined>;
+  exit(code?: number): never;
+  on(event: string, listener: () => void | Promise<void>): void;
+};
+
+declare function setTimeout(callback: () => void, milliseconds: number): number;
+declare function clearTimeout(timeoutId: number): void;
 
 // MongoDB connection
 const MONGODB_URI = process.env.MONGODB_URI;
-const MONGODB_DB = process.env.MONGODB_DB || 'weave';
-const COLLECTION_NAME = 'boards';
+const MONGODB_DB = process.env.MONGODB_DB || "weave";
+const COLLECTION_NAME = "boards";
+
+interface BoardDocument {
+  _id: string;
+  update?: Uint8Array;
+  updatedAt?: Date;
+}
 
 // Validate required environment variables
 if (!MONGODB_URI) {
-  console.error('ERROR: MONGODB_URI environment variable is required but not set');
-  console.error('Please create server/.env with MONGODB_URI=mongodb://...');
+  console.error(
+    "ERROR: MONGODB_URI environment variable is required but not set",
+  );
+  console.error("Please create server/.env with MONGODB_URI=mongodb://...");
   process.exit(1);
 }
 
@@ -26,7 +48,10 @@ let mongoClient: MongoClient | null = null;
 let db: Db | null = null;
 
 // Debounced persistence
-const pendingStores = new Map<string, { update: Uint8Array; timeout: ReturnType<typeof setTimeout> }>();
+const pendingStores = new Map<
+  string,
+  { update: Uint8Array; timeout: ReturnType<typeof setTimeout> }
+>();
 const STORE_DEBOUNCE_MS = 2000;
 
 /**
@@ -34,16 +59,15 @@ const STORE_DEBOUNCE_MS = 2000;
  */
 async function connectMongo(): Promise<void> {
   try {
-    mongoClient = new MongoClient(MONGODB_URI);
+    mongoClient = new MongoClient(MONGODB_URI!);
     await mongoClient.connect();
     db = mongoClient.db(MONGODB_DB);
 
     // Create index for faster lookups
-    await db.collection(COLLECTION_NAME).createIndex({ _id: 1 }, { unique: true });
 
-    console.log(`Connected to MongoDB: ${MONGODB_URI.replace(/\/\/[^:]+:[^@]+@/, '//****:****@')}/${MONGODB_DB}`);
+    console.log(`Connected to MongoDB database: ${MONGODB_DB}`);
   } catch (error) {
-    console.error('Failed to connect to MongoDB:', error);
+    console.error("Failed to connect to MongoDB:", error);
     throw error;
   }
 }
@@ -67,19 +91,42 @@ async function closeMongo(): Promise<void> {
     await mongoClient.close();
     mongoClient = null;
     db = null;
-    console.log('MongoDB connection closed');
+    console.log("MongoDB connection closed");
   }
+}
+
+/**
+ * Convert MongoDB BSON Binary to Uint8Array
+ * Root cause: `new Uint8Array(binary)` on a BSON Binary produces empty array.
+ * Use `binary.buffer` (ArrayBuffer) with subarray, or `binary.value()` (Buffer).
+ */
+function binaryToUint8Array(binary: any): Uint8Array {
+  // Method (a): use buffer (ArrayBuffer) with length
+  if (binary.buffer && typeof binary.length === 'function') {
+    return new Uint8Array(binary.buffer.subarray(0, binary.length()));
+  }
+  // Method (c): fallback to value() which returns Buffer
+  if (typeof binary.value === 'function') {
+    const buf = binary.value();
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  // Fallback: try direct conversion (might work for already-converted data)
+  return new Uint8Array(binary);
 }
 
 /**
  * Load document from MongoDB
  */
-async function loadDocumentFromMongo(documentName: string): Promise<Uint8Array | null> {
+async function loadDocumentFromMongo(
+  documentName: string,
+): Promise<Uint8Array | null> {
   if (!db) return null;
 
-  const doc = await db.collection(COLLECTION_NAME).findOne({ _id: documentName });
+  const doc = await db
+    .collection<BoardDocument>(COLLECTION_NAME)
+    .findOne({ _id: documentName });
   if (doc && doc.update) {
-    return doc.update;
+    return binaryToUint8Array(doc.update);
   }
   return null;
 }
@@ -87,18 +134,21 @@ async function loadDocumentFromMongo(documentName: string): Promise<Uint8Array |
 /**
  * Store document to MongoDB (debounced)
  */
-async function storeDocumentToMongo(documentName: string, update: Uint8Array): Promise<void> {
+async function storeDocumentToMongo(
+  documentName: string,
+  update: Uint8Array,
+): Promise<void> {
   if (!db) return;
 
-  await db.collection(COLLECTION_NAME).updateOne(
+  await db.collection<BoardDocument>(COLLECTION_NAME).updateOne(
     { _id: documentName },
     {
       $set: {
         update,
-        updatedAt: new Date()
-      }
+        updatedAt: new Date(),
+      },
     },
-    { upsert: true }
+    { upsert: true },
   );
 }
 
@@ -127,13 +177,14 @@ function debouncedStore(documentName: string, update: Uint8Array): void {
   pendingStores.set(documentName, { update, timeout });
 }
 
+// Track boards with corrupt updates to prevent overwriting
+const corruptBoards = new Set<string>();
+
 // Create server instance
 const server = new Server({
-  port: parseInt(process.env.PORT || '1234', 10),
+  port: parseInt(process.env.PORT || "1234", 10),
   // Extensions
-  extensions: [
-    new Logger(),
-  ],
+  extensions: [new Logger()],
   // Handle document creation/retrieval
   async onLoadDocument(data) {
     const { documentName } = data;
@@ -144,8 +195,21 @@ const server = new Server({
     // Apply stored update from MongoDB if exists
     const storedUpdate = await loadDocumentFromMongo(documentName);
     if (storedUpdate) {
-      Y.applyUpdate(doc, storedUpdate);
-      console.log(`Applied stored update from MongoDB for: ${documentName}`);
+      // Check if this board is known to be corrupt
+      if (corruptBoards.has(documentName)) {
+        console.error(`REFUSING connection: Board ${documentName} has a corrupt stored update (${storedUpdate.length} bytes). Connection refused to prevent data loss.`);
+        throw new Error(`Board ${documentName} has corrupt data and cannot be loaded`);
+      }
+
+      try {
+        Y.applyUpdate(doc, storedUpdate);
+        console.log(`Applied stored update from MongoDB for: ${documentName}`);
+      } catch (error) {
+        // Update failed to decode - mark as corrupt and refuse connection
+        console.error(`CORRUPT UPDATE: Board ${documentName} (${storedUpdate.length} bytes) failed to decode: ${(error as Error).message}`);
+        corruptBoards.add(documentName);
+        throw new Error(`Board ${documentName} has corrupt stored data (${storedUpdate.length} bytes): ${(error as Error).message}`);
+      }
     } else {
       console.log(`Created new document: ${documentName}`);
     }
@@ -155,6 +219,13 @@ const server = new Server({
   // Handle document save (persistence) - debounced
   async onStoreDocument(data) {
     const { documentName, document } = data;
+
+    // Never overwrite a board marked as corrupt
+    if (corruptBoards.has(documentName)) {
+      console.error(`BLOCKED STORE: Refusing to overwrite corrupt board ${documentName}`);
+      return;
+    }
+
     console.log(`Queueing document store to MongoDB: ${documentName}`);
 
     // Encode the full document state as an update
@@ -178,15 +249,15 @@ const server = new Server({
 });
 
 // Handle graceful shutdown
-process.on('SIGINT', async () => {
-  console.log('\nShutting down server...');
+process.on("SIGINT", async () => {
+  console.log("\nShutting down server...");
   server.destroy();
   await closeMongo();
   process.exit(0);
 });
 
-process.on('SIGTERM', async () => {
-  console.log('\nShutting down server...');
+process.on("SIGTERM", async () => {
+  console.log("\nShutting down server...");
   server.destroy();
   await closeMongo();
   process.exit(0);
@@ -196,11 +267,11 @@ process.on('SIGTERM', async () => {
 async function startServer() {
   try {
     await connectMongo();
-    console.log('Starting Hocuspocus server on port 1234...');
+    console.log("Starting Hocuspocus server on port 1234...");
     server.listen();
-    console.log('Hocuspocus server is running on ws://localhost:1234');
+    console.log("Hocuspocus server is running on ws://localhost:1234");
   } catch (error) {
-    console.error('Failed to start server:', error);
+    console.error("Failed to start server:", error);
     process.exit(1);
   }
 }
