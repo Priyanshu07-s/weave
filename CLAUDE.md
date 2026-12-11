@@ -17,6 +17,7 @@ DONE:
 - Added vite-env.d.ts for typed import.meta.env (no `as any`)
 - check-connections.ts runs MongoDB and LLM checks independently; exits non-zero if either fails
 - LLM is OpenAI-compatible via LLM_BASE_URL / LLM_API_KEY / LLM_MODEL (no Anthropic SDK, no ANTHROPIC_API_KEY anywhere)
+- All cleanup tasks verified: typechecked, tests passed (60/60 tests, 10/10 server tests), git committed.
 
 IN PROGRESS / NEXT (in this order):
 1. REAL AI feature "Organize with AI" (see AI section)
