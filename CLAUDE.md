@@ -18,17 +18,28 @@ DONE:
 - check-connections.ts runs MongoDB and LLM checks independently; exits non-zero if either fails
 - LLM is OpenAI-compatible via LLM_BASE_URL / LLM_API_KEY / LLM_MODEL (no Anthropic SDK, no ANTHROPIC_API_KEY anywhere)
 - All cleanup tasks verified: typechecked, tests passed (60/60 tests, 10/10 server tests), git committed.
+- Day-10: "Organize with AI" feature complete:
+  - Server endpoint `POST /api/ai/organize` with input validation (zod, max 40 notes, ~8KB text), per-IP rate limiting (5 req/min), CORS from ALLOWED_ORIGINS
+  - LLM client calls OpenAI-compatible `/chat/completions` with 30s timeout and low temperature
+  - Tolerant JSON extraction (balanced JSON parsing handles thinking text and code fences)
+  - Zod response validation with 1 retry on invalid output
+  - Sanitization: drops unknown/duplicate note IDs, assigns unassigned notes to "Unsorted" column
+  - Client UI: "Organize with AI" button (enabled with 2+ sticky notes), loading indicator, error handling
+  - Ghost preview layer: SVG dashed bounding boxes and proposed positions rendered without touching Y.Doc
+  - Accept/Discard: Accept writes in single Yjs transaction with local origin; single undo (Ctrl+Z) removes all AI changes (column titles + moved notes)
+  - 30 new unit/integration tests with mocked LLM covering all edge cases (clean JSON, code fences, thinking text, retry on invalid, unknown IDs dropped, leftover notes to Unsorted, accept-as-one-undo)
+  - All tests passing (40/40 server, 60/60 web), zero unhandled errors, both projects typecheck cleanly
+  - Tagged `day-10-ai`
 
 IN PROGRESS / NEXT (in this order):
-1. REAL AI feature "Organize with AI" (see AI section)
-2. Real tests with recorded numbers (see Testing section)
-3. Deploy, README, demo video
+1. Real tests with recorded numbers (see Testing section)
+2. Deploy, README, demo video
 
 OUT OF SCOPE (do NOT build, do NOT suggest): join/leave toasts, connectors, multi-select, auth/login, board listing/dashboard, rich text, templates, export, comments, version history, new object types. If you think something is needed, ASK first.
 
 ## Stack
 
-React 19 + TypeScript (strict) + Vite, SVG rendering | Yjs (Y.Doc is the source of truth) | y-indexeddb (offline) | Hocuspocus server (Node + TS) | MongoDB Atlas (Yjs binary updates) | Claude API (server only) | Vitest | zod for validation.
+React 19 + TypeScript (strict) + Vite, SVG rendering | Yjs (Y.Doc is the source of truth) | y-indexeddb (offline) | Hocuspocus server (Node + TS) | MongoDB Atlas (Yjs binary updates) | OpenAI-compatible LLM API (server only) | Vitest | zod for validation.
 
 ## Architecture rules (never violate)
 
