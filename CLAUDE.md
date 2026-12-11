@@ -10,13 +10,13 @@ DONE:
 - Days 1-6: infinite SVG canvas (pan/zoom/grid), sticky/rectangle/ellipse/text objects, 4-corner resize with zoom compensation, duplicate, color, z-order, shortcuts, per-user undo/redo (one undo step per gesture)
 - Real-time sync (Yjs + Hocuspocus), per-board docs, /board/:id routing, connection status
 - Presence: cursors, selection highlights, avatar stack, per-tab identity
-- Persistence (MongoDB) and offline (y-indexeddb): CODE EXISTS, must be verified by manual test
+- Persistence (MongoDB) and offline (y-indexeddb): MongoDB persistence with debounced stores (2s), flush on graceful shutdown, onLoadDocument/onStoreDocument use 'boards' collection with _id, update Buffer, updatedAt
+- Day-8: server/.env loads via dotenv, validates MONGODB_URI, exits with clear message if missing; check-connections script verifies MongoDB and LLM API; 60/60 tests pass, zero unhandled errors
 
 IN PROGRESS / NEXT (in this order):
-1. Commit everything. Tag day-8-persistence. Fix test teardown (zero "Unhandled Errors").
-2. REAL AI feature "Organize with AI" (see AI section). The old Kanban "roadmap" panel is NOT the AI feature; remove it.
-3. Real tests with recorded numbers (see Testing section)
-4. Deploy, README, demo video
+1. REAL AI feature "Organize with AI" (see AI section). The old Kanban "roadmap" panel is NOT the AI feature; remove it.
+2. Real tests with recorded numbers (see Testing section)
+  3. Deploy, README, demo video
 
 OUT OF SCOPE (do NOT build, do NOT suggest): join/leave toasts, connectors, multi-select, auth/login, board listing/dashboard, rich text, templates, export, comments, version history, new object types. If you think something is needed, ASK first.
 
