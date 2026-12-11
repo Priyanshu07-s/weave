@@ -1,14 +1,19 @@
 /**
- * Hocuspocus WebSocket Server
+ * Hocuspocus WebSocket Server + HTTP API
  * Provides real-time collaboration using Yjs
  * MongoDB persistence for document storage
+ * AI endpoint for organizing notes
  */
 
 import { Server } from "@hocuspocus/server";
 import { Logger } from "@hocuspocus/extension-logger";
 import * as Y from "yjs";
 import { MongoClient, Db } from "mongodb";
+import { createServer, IncomingMessage, ServerResponse } from "http";
+import { parse } from "url";
 import "dotenv/config";
+
+import { organizeWithAI, getAllowedOrigins } from "./ai.js";
 
 declare const console: {
   log(...data: unknown[]): void;
@@ -252,6 +257,7 @@ const server = new Server({
 process.on("SIGINT", async () => {
   console.log("\nShutting down server...");
   server.destroy();
+  httpServer.close();
   await closeMongo();
   process.exit(0);
 });
@@ -259,17 +265,111 @@ process.on("SIGINT", async () => {
 process.on("SIGTERM", async () => {
   console.log("\nShutting down server...");
   server.destroy();
+  httpServer.close();
   await closeMongo();
   process.exit(0);
 });
 
-// Connect to MongoDB and start server
+/**
+ * HTTP Server for AI API endpoint
+ */
+const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const parsedUrl = parse(req.url || '', true);
+  const pathname = parsedUrl.pathname || '';
+
+  // CORS headers
+  const allowedOrigins = getAllowedOrigins();
+  const origin = req.headers.origin || '';
+  const isAllowedOrigin = allowedOrigins.includes(origin) || allowedOrigins.includes('*');
+
+  res.setHeader('Access-Control-Allow-Origin', isAllowedOrigin ? origin : allowedOrigins[0]);
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+
+  // Handle preflight
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  // AI Organize endpoint
+  if (pathname === '/api/ai/organize' && req.method === 'POST') {
+    try {
+      // Get client IP
+      const ip = req.headers['x-forwarded-for'] as string ||
+                 req.socket.remoteAddress ||
+                 'unknown';
+
+      // Read request body
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk;
+        // Limit body size
+        if (body.length > 100_000) { // ~100 KB max
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Request body too large' }));
+          return;
+        }
+      }
+
+      if (!body) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Empty request body' }));
+        return;
+      }
+
+      let requestData: unknown;
+      try {
+        requestData = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Invalid JSON' }));
+        return;
+      }
+
+      const result = await organizeWithAI((requestData as { notes: Array<{ id: string; type: string; text: string; x: number; y: number }> }).notes, ip);
+
+      res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    } catch (error) {
+      console.error('AI organize error:', error);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: false,
+        error: 'Internal server error. Please try again.'
+      }));
+    }
+    return;
+  }
+
+  // Health check
+  if (pathname === '/health' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok' }));
+    return;
+  }
+
+  // Not found
+  res.writeHead(404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'Not found' }));
+});
+
+// Connect to MongoDB and start servers
 async function startServer() {
   try {
     await connectMongo();
     console.log("Starting Hocuspocus server on port 1234...");
     server.listen();
     console.log("Hocuspocus server is running on ws://localhost:1234");
+
+    // Start HTTP server on same port (Hocuspocus handles upgrade)
+    const PORT = parseInt(process.env.PORT || "1234", 10);
+    httpServer.listen(PORT, () => {
+      console.log(`HTTP API server is running on http://localhost:${PORT}`);
+      console.log(`AI endpoint: POST http://localhost:${PORT}/api/ai/organize`);
+    });
   } catch (error) {
     console.error("Failed to start server:", error);
     process.exit(1);

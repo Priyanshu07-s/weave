@@ -1,7 +1,7 @@
 /**
  * Toolbar Component
- * Tools: Select, Sticky Note, Rectangle, Ellipse, Text, Connector
- * Actions: Undo, Redo, Color Picker
+ * Tools: Select, Sticky Note, Rectangle, Ellipse, Text
+ * Actions: Undo, Redo, Color Picker, Organize with AI
  */
 
 import { useState } from 'react';
@@ -84,6 +84,16 @@ const toolShortcuts: Record<Tool, string> = {
   ellipse: 'O',
   text: 'T',
 };
+
+// AI organize button icon
+const aiIcon = (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <path d="M12 2a2 2 0 0 1 2 2c0 .74-.4 1.39-1 1.73V7h1a7 7 0 0 1 7 7h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1H2a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a7 7 0 0 1 7-7h1V5.73c-.6-.34-1-.99-1-1.73a2 2 0 0 1 2-2z" />
+    <path d="M8 14h8" />
+    <path d="M10 10h4" />
+    <path d="M10 18h4" />
+  </svg>
+);
 
 // Color palette for quick selection
 const COLOR_PALETTE = [
@@ -228,5 +238,61 @@ export function Toolbar({
         </div>
       )}
     </div>
+  );
+}
+
+export interface OrganizeAIButtonProps {
+  stickyNoteCount: number;
+  onClick: () => void;
+  isLoading?: boolean;
+}
+
+export function OrganizeAIButton({ stickyNoteCount, onClick, isLoading = false }: OrganizeAIButtonProps) {
+  const isEnabled = stickyNoteCount >= 2 && !isLoading;
+
+  return (
+    <button
+      type="button"
+      className="tool-button action-button ai-button"
+      onClick={onClick}
+      disabled={!isEnabled}
+      title={isEnabled ? 'Organize with AI (needs 2+ sticky notes)' : (isLoading ? 'Organizing...' : 'Select 2+ sticky notes to organize')}
+      aria-label="Organize with AI"
+      aria-disabled={!isEnabled}
+      style={{
+        padding: '8px',
+        background: isEnabled ? '#1F9A83' : '#f0f0f0',
+        color: isEnabled ? 'white' : '#ccc',
+        border: 'none',
+        borderRadius: '6px',
+        cursor: isEnabled ? 'pointer' : 'not-allowed',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        fontSize: '13px',
+        fontWeight: 500,
+        transition: 'background 0.1s',
+      }}
+    >
+      {isLoading ? (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
+          <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+          <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+        </svg>
+      ) : (
+        aiIcon
+      )}
+      <span>{isLoading ? 'Organizing...' : 'Organize'}</span>
+      {stickyNoteCount > 0 && (
+        <span style={{
+          background: isEnabled ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.1)',
+          padding: '2px 6px',
+          borderRadius: '10px',
+          fontSize: '11px',
+        }}>
+          {stickyNoteCount}
+        </span>
+      )}
+    </button>
   );
 }

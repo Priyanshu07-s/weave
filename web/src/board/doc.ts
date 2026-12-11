@@ -43,7 +43,7 @@ class Board {
   }
 
   // Helper to run a transaction with our client ID as origin
-  private transactLocal(fn: () => void): void {
+  transactLocal(fn: () => void): void {
     this.doc.transact(fn, this.clientId);
   }
 
@@ -164,6 +164,16 @@ class Board {
 
   canRedo(): boolean {
     return this.undoManager.redoStack.length > 0;
+  }
+
+  // Expose doc for direct access in AI operations
+  getDoc(): Y.Doc {
+    return this.doc;
+  }
+
+  // Expose objectsMap for direct access in AI operations
+  getObjectsMap(): Y.Map<Y.Map<any>> {
+    return this.objectsMap;
   }
 }
 

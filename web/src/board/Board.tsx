@@ -7,8 +7,9 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { nanoid } from 'nanoid';
+import * as Y from 'yjs';
 import { Canvas, createCoordinateUtils, type Point } from '../canvas';
-import { Toolbar, type Tool } from '../toolbar';
+import { Toolbar, type Tool, OrganizeAIButton } from '../toolbar';
 import { StickyNoteComponent } from '../objects/StickyNote';
 import { RectangleComponent } from '../objects/Rectangle';
 import { EllipseComponent } from '../objects/Ellipse';
@@ -23,6 +24,8 @@ import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOffline
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
+import { AIOrganizePreview, type AIColumn } from './AIOrganizePreview';
+import type { StickyNote } from './types';
 
 export function Board() {
   const { boardId } = useParams<{ boardId: string }>();
@@ -54,6 +57,11 @@ export function Board() {
     cursor: { x: number; y: number } | null;
     selection: string[] | null;
   }>>([]);
+
+  // AI Organize state
+  const [aiPreviewColumns, setAiPreviewColumns] = useState<AIColumn[] | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+
   const objects = useBoardObjects(boardId);
   const { undo, redo, canUndo, canRedo } = useUndoRedo(boardId);
   const board = getBoard(boardId);
@@ -418,6 +426,117 @@ export function Board() {
     [objects, transform.scale, board]
   );
 
+  // Get sticky notes for AI organize
+  const stickyNotes = useMemo(() => objects.filter((o): o is StickyNote => o.type === 'sticky'), [objects]);
+
+  // AI Organize function
+  const handleOrganizeWithAI = useCallback(async () => {
+    if (stickyNotes.length < 2) return;
+
+    setAiLoading(true);
+    setAiPreviewColumns(null);
+
+    try {
+      const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:1234';
+      const httpUrl = wsUrl.replace('ws://', 'http://').replace('wss://', 'https://');
+
+      const response = await fetch(`${httpUrl}/api/ai/organize`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          notes: stickyNotes.map(n => ({
+            id: n.id,
+            type: n.type,
+            text: n.text,
+            x: n.x,
+            y: n.y,
+          })),
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!data.success) {
+        throw new Error(data.error || 'Failed to organize notes');
+      }
+
+      setAiPreviewColumns(data.data.columns);
+    } catch (error) {
+      // Error handling - show preview with error state or toast
+      console.error('AI organize failed:', error);
+      setAiPreviewColumns(null);
+    } finally {
+      setAiLoading(false);
+    }
+  }, [stickyNotes]);
+
+  // Accept AI preview - apply changes in single transaction
+  const handleAcceptAIPreview = useCallback(() => {
+    if (!aiPreviewColumns) return;
+
+    const noteMap = new Map(stickyNotes.map(n => [n.id, n]));
+
+    board.transactLocal(() => {
+      let currentX = 0;
+      const COLUMN_GAP = 40;
+      const COLUMN_PADDING = 20;
+      const TITLE_HEIGHT = 40;
+      const NOTE_GAP = 20;
+      const MAX_NOTE_WIDTH = 220;
+      const NOTE_HEIGHT = 140;
+
+      const objectsMap = board.getObjectsMap();
+
+      aiPreviewColumns.forEach((col, colIndex) => {
+        const validNoteIds = col.noteIds.filter(id => noteMap.has(id));
+        const columnWidth = Math.max(280, MAX_NOTE_WIDTH + COLUMN_PADDING * 2);
+
+        // Add column title text object
+        const titleId = `title-${Date.now()}-${colIndex}-${Math.random().toString(36).slice(2, 9)}`;
+        const titleObjMap = new Y.Map();
+        titleObjMap.set('id', titleId);
+        titleObjMap.set('type', 'text');
+        titleObjMap.set('x', currentX + COLUMN_PADDING);
+        titleObjMap.set('y', COLUMN_PADDING);
+        titleObjMap.set('w', columnWidth - COLUMN_PADDING * 2);
+        titleObjMap.set('h', TITLE_HEIGHT);
+        titleObjMap.set('color', '#1F9A83');
+        titleObjMap.set('zIndex', Date.now() + colIndex * 1000);
+        titleObjMap.set('createdBy', 'local-user');
+        titleObjMap.set('createdAt', Date.now());
+        titleObjMap.set('text', col.title);
+        titleObjMap.set('fontSize', 18);
+        titleObjMap.set('fontFamily', 'system-ui, -apple-system, sans-serif');
+        objectsMap.set(titleId, titleObjMap);
+
+        // Move notes into column
+        validNoteIds.forEach((noteId, noteIndex) => {
+          const note = noteMap.get(noteId);
+          if (note) {
+            const objMap = objectsMap.get(noteId);
+            if (objMap) {
+              objMap.set('x', currentX + COLUMN_PADDING);
+              objMap.set('y', COLUMN_PADDING + TITLE_HEIGHT + NOTE_GAP + noteIndex * (NOTE_HEIGHT + NOTE_GAP));
+              objMap.set('w', MAX_NOTE_WIDTH);
+              objMap.set('h', NOTE_HEIGHT);
+            }
+          }
+        });
+
+        currentX += columnWidth + COLUMN_GAP;
+      });
+    });
+
+    setAiPreviewColumns(null);
+  }, [aiPreviewColumns, stickyNotes, board]);
+
+  // Discard AI preview
+  const handleDiscardAIPreview = useCallback(() => {
+    setAiPreviewColumns(null);
+  }, []);
+
   // Handle keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -636,6 +755,11 @@ export function Board() {
         currentColor={selectedColor}
       >
         <AvatarStack users={avatarUsers} maxVisible={5} size={28} />
+        <OrganizeAIButton
+          stickyNoteCount={stickyNotes.length}
+          onClick={handleOrganizeWithAI}
+          isLoading={aiLoading}
+        />
       </Toolbar>
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>
         <Canvas
@@ -730,6 +854,17 @@ export function Board() {
               scale={transform.scale}
             />
           ))}
+
+          {/* AI Organize Preview (ghost layer) */}
+          {aiPreviewColumns && (
+            <AIOrganizePreview
+              columns={aiPreviewColumns}
+              stickyNotes={stickyNotes}
+              transform={transform}
+              onAccept={handleAcceptAIPreview}
+              onDiscard={handleDiscardAIPreview}
+            />
+          )}
         </Canvas>
       </div>
       <div className="board-status" style={{ padding: '8px 16px', fontSize: '12px', color: '#666', borderTop: '1px solid #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
