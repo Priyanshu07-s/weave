@@ -1,10 +1,7 @@
 node_modules/
 dist/
-.env
-*.log
-*.local
-.vercel
-.netlify
+.vite/
 coverage/
-.turbo
-*.tsbuildinfo
+*.log
+.env
+.env.local
