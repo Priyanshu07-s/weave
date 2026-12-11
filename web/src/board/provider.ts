@@ -10,7 +10,7 @@ import { getBoard } from './doc';
 import { getLocalPresence } from './user';
 
 // WebSocket URL from environment variable with fallback
-const WS_URL = (import.meta as any).env?.VITE_WS_URL || 'ws://localhost:1234';
+const WS_URL = import.meta.env?.VITE_WS_URL || 'ws://localhost:1234';
 
 interface ProviderStatus {
   status: 'connecting' | 'connected' | 'offline';

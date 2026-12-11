@@ -11,12 +11,12 @@ const LLM_BASE_URL = process.env.LLM_BASE_URL;
 const LLM_API_KEY = process.env.LLM_API_KEY;
 const LLM_MODEL = process.env.LLM_MODEL || 'auto:smart';
 
-async function checkMongoDB(): Promise<void> {
+async function checkMongoDB(): Promise<boolean> {
   console.log('\n=== MongoDB Connection Check ===');
 
   if (!MONGODB_URI) {
     console.error('❌ MONGODB_URI not set');
-    process.exit(1);
+    return false;
   }
 
   const maskedUri = MONGODB_URI.replace(/\/\/[^:]+:[^@]+@/, '//****:****@');
@@ -45,7 +45,7 @@ async function checkMongoDB(): Promise<void> {
       console.log('✅ Read successful: document retrieved');
     } else {
       console.error('❌ Read failed: document not found');
-      process.exit(1);
+      return false;
     }
 
     // Delete test document
@@ -58,29 +58,30 @@ async function checkMongoDB(): Promise<void> {
       console.log('✅ Deletion verified: document no longer exists');
     } else {
       console.error('❌ Deletion verification failed');
-      process.exit(1);
+      return false;
     }
 
     console.log('✅ MongoDB connection check PASSED');
+    return true;
   } catch (error) {
     console.error('❌ MongoDB connection check FAILED:', error instanceof Error ? error.message : error);
-    process.exit(1);
+    return false;
   } finally {
     await client.close();
   }
 }
 
-async function checkLLM(): Promise<void> {
+async function checkLLM(): Promise<boolean> {
   console.log('\n=== LLM API Connection Check ===');
 
   if (!LLM_BASE_URL) {
     console.error('❌ LLM_BASE_URL not set');
-    process.exit(1);
+    return false;
   }
 
   if (!LLM_API_KEY) {
     console.error('❌ LLM_API_KEY not set');
-    process.exit(1);
+    return false;
   }
 
   console.log(`Connecting to: ${LLM_BASE_URL}`);
@@ -107,14 +108,15 @@ async function checkLLM(): Promise<void> {
       const data = await response.json();
       const content = data.choices?.[0]?.message?.content || '';
       console.log(`✅ LLM API check PASSED - Response: "${content.trim()}"`);
+      return true;
     } else {
       const errorText = await response.text();
       console.error(`❌ LLM API check FAILED - Status: ${response.status}, Response: ${errorText}`);
-      process.exit(1);
+      return false;
     }
   } catch (error) {
     console.error('❌ LLM API check FAILED:', error instanceof Error ? error.message : error);
-    process.exit(1);
+    return false;
   }
 }
 
@@ -122,10 +124,23 @@ async function main(): Promise<void> {
   console.log('Weave Server - Connection Checks');
   console.log('==================================');
 
-  await checkMongoDB();
-  await checkLLM();
+  // Run both checks independently
+  const [mongoOk, llmOk] = await Promise.all([
+    checkMongoDB(),
+    checkLLM(),
+  ]);
 
-  console.log('\n=== All Checks PASSED ===');
+  console.log('\n=== Summary ===');
+  console.log(`MongoDB: ${mongoOk ? 'OK' : 'FAILED'}`);
+  console.log(`LLM API: ${llmOk ? 'OK' : 'FAILED'}`);
+
+  if (mongoOk && llmOk) {
+    console.log('\n=== All Checks PASSED ===');
+    process.exit(0);
+  } else {
+    console.log('\n=== Some Checks FAILED ===');
+    process.exit(1);
+  }
 }
 
 main().catch((error) => {

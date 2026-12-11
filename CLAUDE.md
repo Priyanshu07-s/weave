@@ -12,11 +12,16 @@ DONE:
 - Presence: cursors, selection highlights, avatar stack, per-tab identity
 - Persistence (MongoDB) and offline (y-indexeddb): MongoDB persistence with debounced stores (2s), flush on graceful shutdown, onLoadDocument/onStoreDocument use 'boards' collection with _id, update Buffer, updatedAt
 - Day-8: server/.env loads via dotenv, validates MONGODB_URI, exits with clear message if missing; check-connections script verifies MongoDB and LLM API; 60/60 tests pass, zero unhandled errors
+- Removed Kanban "Roadmap" panel (out of scope), removed any join/leave toast code
+- Drag/resize gestures end on pointerup, pointercancel, and window blur
+- Added vite-env.d.ts for typed import.meta.env (no `as any`)
+- check-connections.ts runs MongoDB and LLM checks independently; exits non-zero if either fails
+- LLM is OpenAI-compatible via LLM_BASE_URL / LLM_API_KEY / LLM_MODEL (no Anthropic SDK, no ANTHROPIC_API_KEY anywhere)
 
 IN PROGRESS / NEXT (in this order):
-1. REAL AI feature "Organize with AI" (see AI section). The old Kanban "roadmap" panel is NOT the AI feature; remove it.
+1. REAL AI feature "Organize with AI" (see AI section)
 2. Real tests with recorded numbers (see Testing section)
-  3. Deploy, README, demo video
+3. Deploy, README, demo video
 
 OUT OF SCOPE (do NOT build, do NOT suggest): join/leave toasts, connectors, multi-select, auth/login, board listing/dashboard, rich text, templates, export, comments, version history, new object types. If you think something is needed, ASK first.
 
@@ -38,15 +43,15 @@ React 19 + TypeScript (strict) + Vite, SVG rendering | Yjs (Y.Doc is the source 
 ## AI feature spec (PRD 6.1)
 
 - Server endpoint `POST /api/ai/organize`. Input: selected notes as compact JSON `[{id,type,text,x,y}]`. Limits: max 40 notes, ~8 KB text, per-IP rate limit (5/min).
-- Calls the Claude API from the server. Model from env `AI_MODEL` (default `claude-sonnet-5-5`). Key from `ANTHROPIC_API_KEY` (never in the client, never committed).
+- Calls an OpenAI-compatible LLM API from the server. Model from env `LLM_MODEL` (default `auto:smart`). Key from `LLM_API_KEY`, base URL from `LLM_BASE_URL` (never in the client, never committed). Uses standard `/chat/completions` endpoint.
 - Prompt demands JSON only. Output validated with zod: `columns: [{title, noteIds[]}]`. Invalid -> retry once -> clear error. Unknown/duplicate note ids are dropped.
 - Client: "Organize with AI" button (needs 2+ notes selected), loading/error states, ghost-object preview layer (NOT written to the doc), Accept / Discard.
 - Accept moves existing notes into columns and adds column title text objects, in one transaction with the local origin.
-- Tests mock the Anthropic client. Never call the real API in tests.
+- Tests mock the LLM client. Never call the real API in tests.
 
 ## Security and robustness (interview-relevant, do these)
 
-- API keys only in server `.env`; `.env` gitignored; `.env.example` complete (MONGODB_URI, ANTHROPIC_API_KEY, AI_MODEL, PORT, VITE_WS_URL, ALLOWED_ORIGINS).
+- API keys only in server `.env`; `.env` gitignored; `.env.example` complete (MONGODB_URI, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, PORT, VITE_WS_URL, ALLOWED_ORIGINS).
 - Validate every external input (AI request body, AI response, board id format). Board ids are unguessable (nanoid, 21 chars).
 - Rate-limit AI; cap request size; cap WebSocket message size; limit objects per board (e.g. 5,000).
 - Restrict CORS/WebSocket origins via env in production.

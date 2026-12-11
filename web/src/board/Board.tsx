@@ -17,14 +17,12 @@ import {
   useBoardObjects,
   useUndoRedo,
   getBoard,
-  type StickyNote,
 } from '../board';
 import { connectToServer, getConnectionStatus, onConnectionStatusChange, updateCursorPosition, updateSelection, getRemotePresence, onAwarenessChange } from '../board/provider';
 import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOfflineStateChange, forceSync } from '../board/offline';
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
-import { RoadmapPanel, RoadmapButton } from '../roadmap/Roadmap';
 
 export function Board() {
   const { boardId } = useParams<{ boardId: string }>();
@@ -78,18 +76,6 @@ export function Board() {
 
   // Offline state
   const [offlineState, setOfflineState] = useState(getOfflineState());
-
-  // Roadmap state
-  const [showRoadmap, setShowRoadmap] = useState(false);
-  const stickyNotes = useMemo(() => objects.filter((o): o is StickyNote => o.type === 'sticky'), [objects]);
-
-  // Handle converting sticky note to roadmap item
-  const handleConvertToRoadmap = useCallback((noteId: string) => {
-    const note = objects.find((o) => o.id === noteId);
-    if (note) {
-      board.deleteObject(noteId);
-    }
-  }, [objects, board]);
 
   // Connect to Hocuspocus server
   useEffect(() => {
@@ -650,10 +636,6 @@ export function Board() {
         currentColor={selectedColor}
       >
         <AvatarStack users={avatarUsers} maxVisible={5} size={28} />
-        <RoadmapButton
-          stickyNotes={stickyNotes}
-          onOpenRoadmap={() => setShowRoadmap(true)}
-        />
       </Toolbar>
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>
         <Canvas
@@ -802,14 +784,6 @@ export function Board() {
           )}
         </div>
       </div>
-      {showRoadmap && (
-        <RoadmapPanel
-          boardId={boardId}
-          stickyNotes={stickyNotes}
-          onConvertToRoadmap={handleConvertToRoadmap}
-          onClose={() => setShowRoadmap(false)}
-        />
-      )}
     </div>
   );
 }
