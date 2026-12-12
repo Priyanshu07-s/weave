@@ -5,12 +5,13 @@
  * AI endpoint for organizing notes
  */
 
-import { Server } from "@hocuspocus/server";
+import { Hocuspocus } from "@hocuspocus/server";
 import { Logger } from "@hocuspocus/extension-logger";
 import * as Y from "yjs";
 import { MongoClient, Db } from "mongodb";
 import { createServer, IncomingMessage, ServerResponse } from "http";
 import { parse } from "url";
+import createAdapter from "crossws/adapters/node";
 import "dotenv/config";
 
 import { organizeWithAI, getAllowedOrigins } from "./ai.js";
@@ -185,9 +186,8 @@ function debouncedStore(documentName: string, update: Uint8Array): void {
 // Track boards with corrupt updates to prevent overwriting
 const corruptBoards = new Set<string>();
 
-// Create server instance
-const server = new Server({
-  port: parseInt(process.env.PORT || "1234", 10),
+// Create Hocuspocus instance (not Server - we'll integrate with our own HTTP server via crossws)
+const hocuspocus = new Hocuspocus({
   // Extensions
   extensions: [new Logger()],
   // Handle document creation/retrieval
@@ -253,26 +253,7 @@ const server = new Server({
   },
 });
 
-// Handle graceful shutdown
-process.on("SIGINT", async () => {
-  console.log("\nShutting down server...");
-  server.destroy();
-  httpServer.close();
-  await closeMongo();
-  process.exit(0);
-});
-
-process.on("SIGTERM", async () => {
-  console.log("\nShutting down server...");
-  server.destroy();
-  httpServer.close();
-  await closeMongo();
-  process.exit(0);
-});
-
-/**
- * HTTP Server for AI API endpoint
- */
+// Create a single HTTP server
 const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const parsedUrl = parse(req.url || '', true);
   const pathname = parsedUrl.pathname || '';
@@ -283,7 +264,7 @@ const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse
   const isAllowedOrigin = allowedOrigins.includes(origin) || allowedOrigins.includes('*');
 
   res.setHeader('Access-Control-Allow-Origin', isAllowedOrigin ? origin : allowedOrigins[0]);
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS, GET');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.setHeader('Access-Control-Allow-Credentials', 'true');
 
@@ -356,19 +337,107 @@ const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse
   res.end(JSON.stringify({ error: 'Not found' }));
 });
 
-// Connect to MongoDB and start servers
+// Create crossws adapter for WebSocket handling
+const wsAdapter = createAdapter({
+  hooks: {
+    upgrade: async (request) => {
+      console.log('[DEBUG] crossws upgrade hook');
+      // Allow all WebSocket upgrades to Hocuspocus paths
+      const url = new URL(request.url);
+      if (url.pathname.startsWith('/websocket') || url.pathname.startsWith('/hocuspocus')) {
+        return; // void = allow upgrade
+      }
+      return new Response(null, { status: 404 });
+    },
+    open: (peer) => {
+      console.log('[DEBUG] crossws open');
+      // Use context to store the hocuspocus connection
+      // Convert crossws Partial<WebSocket> to WebSocketLike compatible object
+      const ws = peer.websocket as any; // crossws gives Partial<WebSocket> but we need WebSocketLike
+
+      // Convert UpgradeRequest to Request
+      const request = new Request(peer.request.url, {
+        method: 'GET',
+        headers: peer.request.headers,
+      });
+
+      const clientConnection = hocuspocus.handleConnection(ws, request);
+      peer.context._hocuspocus = clientConnection;
+      ws.on?.("pong", () => {
+        clientConnection.touch();
+      });
+    },
+    message: (peer, message) => {
+      const conn = peer.context._hocuspocus as any;
+      conn?.handleMessage(message.uint8Array());
+    },
+    close: (peer, event) => {
+      const conn = peer.context._hocuspocus as any;
+      conn?.handleClose({
+        code: event.code,
+        reason: event.reason
+      });
+    },
+    error: (peer, error) => {
+      console.error("WebSocket error for peer:", peer.id);
+      console.error(error);
+    }
+  },
+});
+
+// Handle HTTP upgrade to WebSocket
+httpServer.on('upgrade', async (req, socket, head) => {
+  const parsedUrl = parse(req.url || '', true);
+  const pathname = parsedUrl.pathname || '';
+
+  console.log(`[DEBUG] Upgrade request: ${pathname}`);
+
+  // Only upgrade WebSocket connections to Hocuspocus
+  if (pathname.startsWith('/websocket') || pathname.startsWith('/hocuspocus')) {
+    await wsAdapter.handleUpgrade(req, socket, head);
+  } else {
+    console.log(`[DEBUG] Not a WS upgrade path: ${pathname}, destroying socket`);
+    socket.destroy();
+  }
+});
+
+// Handle graceful shutdown
+process.on("SIGINT", async () => {
+  console.log("\nShutting down server...");
+  hocuspocus.closeConnections();
+  await hocuspocus.hooks("onDestroy", { instance: hocuspocus });
+  wsAdapter.closeAll();
+  httpServer.close();
+  await closeMongo();
+  process.exit(0);
+});
+
+process.on("SIGTERM", async () => {
+  console.log("\nShutting down server...");
+  hocuspocus.closeConnections();
+  await hocuspocus.hooks("onDestroy", { instance: hocuspocus });
+  wsAdapter.closeAll();
+  httpServer.close();
+  await closeMongo();
+  process.exit(0);
+});
+
+// Connect to MongoDB and start server
 async function startServer() {
   try {
     await connectMongo();
-    console.log("Starting Hocuspocus server on port 1234...");
-    server.listen();
-    console.log("Hocuspocus server is running on ws://localhost:1234");
-
-    // Start HTTP server on same port (Hocuspocus handles upgrade)
     const PORT = parseInt(process.env.PORT || "1234", 10);
-    httpServer.listen(PORT, () => {
-      console.log(`HTTP API server is running on http://localhost:${PORT}`);
-      console.log(`AI endpoint: POST http://localhost:${PORT}/api/ai/organize`);
+    await new Promise<void>((resolve, reject) => {
+      httpServer.listen(PORT, () => {
+        const address = httpServer.address();
+        const actualPort = address && typeof address === 'object' ? address.port : PORT;
+        console.log(`Server is running on http://localhost:${actualPort}`);
+        console.log(`WebSocket endpoint: ws://localhost:${actualPort}/websocket`);
+        console.log(`AI endpoint: POST http://localhost:${actualPort}/api/ai/organize`);
+        console.log(`Health check: GET http://localhost:${actualPort}/health`);
+        resolve();
+      });
+      httpServer.on('error', reject);
     });
   } catch (error) {
     console.error("Failed to start server:", error);
@@ -376,4 +445,10 @@ async function startServer() {
   }
 }
 
-startServer();
+// Export for testing
+export { hocuspocus, httpServer, startServer, connectMongo, closeMongo };
+
+// Only auto-start if not in test mode
+if (process.env.NODE_ENV !== 'test') {
+  startServer();
+}

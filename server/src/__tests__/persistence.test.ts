@@ -90,7 +90,7 @@ describe('Server Persistence', () => {
     mongoClient = new MongoClient(uri);
     await mongoClient.connect();
     db = mongoClient.db('weave-test');
-  });
+  }, 120000);
 
   afterAll(async () => {
     await mongoClient.close();
