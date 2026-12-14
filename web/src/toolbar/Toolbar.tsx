@@ -245,54 +245,82 @@ export interface OrganizeAIButtonProps {
   stickyNoteCount: number;
   onClick: () => void;
   isLoading?: boolean;
+  error?: string | null;
 }
 
-export function OrganizeAIButton({ stickyNoteCount, onClick, isLoading = false }: OrganizeAIButtonProps) {
+export function OrganizeAIButton({ stickyNoteCount, onClick, isLoading = false, error = null }: OrganizeAIButtonProps) {
   const isEnabled = stickyNoteCount >= 2 && !isLoading;
+  const hasError = !!error;
+
+  let title = isEnabled ? 'Organize with AI (needs 2+ sticky notes)' : (isLoading ? 'Organizing...' : 'Select 2+ sticky notes to organize');
+  if (hasError) {
+    title = `Error: ${error}`;
+  }
 
   return (
-    <button
-      type="button"
-      className="tool-button action-button ai-button"
-      onClick={onClick}
-      disabled={!isEnabled}
-      title={isEnabled ? 'Organize with AI (needs 2+ sticky notes)' : (isLoading ? 'Organizing...' : 'Select 2+ sticky notes to organize')}
-      aria-label="Organize with AI"
-      aria-disabled={!isEnabled}
-      style={{
-        padding: '8px',
-        background: isEnabled ? '#1F9A83' : '#f0f0f0',
-        color: isEnabled ? 'white' : '#ccc',
-        border: 'none',
-        borderRadius: '6px',
-        cursor: isEnabled ? 'pointer' : 'not-allowed',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '6px',
-        fontSize: '13px',
-        fontWeight: 500,
-        transition: 'background 0.1s',
-      }}
-    >
-      {isLoading ? (
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
-          <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-          <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
-        </svg>
-      ) : (
-        aiIcon
-      )}
-      <span>{isLoading ? 'Organizing...' : 'Organize'}</span>
-      {stickyNoteCount > 0 && (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+      <button
+        type="button"
+        className="tool-button action-button ai-button"
+        onClick={onClick}
+        disabled={!isEnabled}
+        title={title}
+        aria-label={hasError ? `Organize with AI - Error: ${error}` : 'Organize with AI'}
+        aria-disabled={!isEnabled}
+        style={{
+          padding: '8px',
+          background: hasError ? '#FF6B6B' : (isEnabled ? '#1F9A83' : '#f0f0f0'),
+          color: hasError || isEnabled ? 'white' : '#ccc',
+          border: 'none',
+          borderRadius: '6px',
+          cursor: isEnabled ? 'pointer' : 'not-allowed',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          fontSize: '13px',
+          fontWeight: 500,
+          transition: 'background 0.1s',
+        }}
+      >
+        {isLoading ? (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: 'spin 1s linear infinite' }}>
+            <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+            <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+          </svg>
+        ) : hasError ? (
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M12 8v4M12 16h.01" />
+          </svg>
+        ) : (
+          aiIcon
+        )}
+        <span>{isLoading ? 'Organizing...' : hasError ? 'Error' : 'Organize'}</span>
+        {stickyNoteCount > 0 && !hasError && (
+          <span style={{
+            background: isEnabled ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.1)',
+            padding: '2px 6px',
+            borderRadius: '10px',
+            fontSize: '11px',
+          }}>
+            {stickyNoteCount}
+          </span>
+        )}
+      </button>
+      {hasError && (
         <span style={{
-          background: isEnabled ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.1)',
-          padding: '2px 6px',
-          borderRadius: '10px',
           fontSize: '11px',
+          color: '#FF6B6B',
+          fontWeight: 500,
+          maxWidth: '180px',
+          textAlign: 'center',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
         }}>
-          {stickyNoteCount}
+          {error}
         </span>
       )}
-    </button>
+    </div>
   );
 }

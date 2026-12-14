@@ -61,6 +61,7 @@ export function Board() {
   // AI Organize state
   const [aiPreviewColumns, setAiPreviewColumns] = useState<AIColumn[] | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const objects = useBoardObjects(boardId);
   const { undo, redo, canUndo, canRedo } = useUndoRedo(boardId);
@@ -434,13 +435,19 @@ export function Board() {
     if (stickyNotes.length < 2) return;
 
     setAiLoading(true);
+    setAiError(null);
     setAiPreviewColumns(null);
 
-    try {
-      const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:1234';
-      const httpUrl = wsUrl.replace('ws://', 'http://').replace('wss://', 'https://');
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
 
-      const response = await fetch(`${httpUrl}/api/ai/organize`, {
+    try {
+      const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:1234').replace(/\/+$/, '');
+      const url = `${apiUrl}/api/ai/organize`;
+
+      console.log('[AI Organize] POST', url);
+
+      const response = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -454,20 +461,46 @@ export function Board() {
             y: n.y,
           })),
         }),
+        signal: controller.signal,
       });
 
-      const data = await response.json();
+      console.log('[AI Organize] Response status:', response.status);
 
-      if (!data.success) {
-        throw new Error(data.error || 'Failed to organize notes');
+      let data: unknown;
+      try {
+        data = await response.json();
+      } catch {
+        data = { success: false, error: 'Invalid JSON response from server' };
       }
 
-      setAiPreviewColumns(data.data.columns);
+      if (!response.ok) {
+        const errorMsg = (data as any)?.error || `HTTP ${response.status}: ${response.statusText}`;
+        console.error('[AI Organize] Error:', errorMsg, 'Status:', response.status);
+        throw new Error(errorMsg);
+      }
+
+      if (!(data as any)?.success) {
+        const errorMsg = (data as any)?.error || 'Server returned success: false';
+        console.error('[AI Organize] Error:', errorMsg);
+        throw new Error(errorMsg);
+      }
+
+      setAiPreviewColumns((data as any).data.columns);
     } catch (error) {
-      // Error handling - show preview with error state or toast
-      console.error('AI organize failed:', error);
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        console.error('[AI Organize] Timeout after 45s');
+        setAiError('Request timed out (45s). Server may be busy.');
+      } else if (error instanceof TypeError && error.message.includes('fetch')) {
+        console.error('[AI Organize] Network error:', error);
+        setAiError('Server unreachable. Check your connection.');
+      } else {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error('[AI Organize] Failed:', msg);
+        setAiError(msg);
+      }
       setAiPreviewColumns(null);
     } finally {
+      clearTimeout(timeoutId);
       setAiLoading(false);
     }
   }, [stickyNotes]);
@@ -641,19 +674,6 @@ export function Board() {
     [objects]
   );
 
-  // Connection status indicator colors
-  const statusColors = {
-    connected: '#1F9A83',
-    connecting: '#F0A500',
-    offline: '#FF6B6B',
-  };
-
-  const statusLabels = {
-    connected: '● Connected',
-    connecting: '◐ Connecting...',
-    offline: '● Offline',
-  };
-
   // Memoize remote cursors and selections for rendering
   const remoteCursors = useMemo(() => remotePresence.filter(p => p.cursor !== null), [remotePresence]);
   const remoteSelections = useMemo(() =>
@@ -759,6 +779,7 @@ export function Board() {
           stickyNoteCount={stickyNotes.length}
           onClick={handleOrganizeWithAI}
           isLoading={aiLoading}
+          error={aiError}
         />
       </Toolbar>
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>
@@ -875,28 +896,33 @@ export function Board() {
           {selectedId && <span>Selected: {selectedId.slice(0, 8)}...</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span
-            style={{
-              color: statusColors[connectionStatus],
-              fontWeight: 500,
-            }}
-          >
-            {statusLabels[connectionStatus]}
-          </span>
-          {/* Offline/Sync Status */}
-          {!offlineState.isOnline && (
+          {/* Unified Connection + Offline Status */}
+          {!offlineState.isOnline ? (
             <span style={{ color: '#FF6B6B', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span>●</span> Offline
             </span>
-          )}
-          {offlineState.isOnline && offlineState.isSyncing && (
+          ) : connectionStatus === 'connecting' ? (
+            <span style={{ color: '#F0A500', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>◐</span> Connecting...
+            </span>
+          ) : connectionStatus === 'connected' && offlineState.isSyncing ? (
             <span style={{ color: '#F0A500', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span>◐</span> Syncing...
             </span>
-          )}
-          {offlineState.isOnline && !offlineState.isSyncing && offlineState.lastSynced && (
-            <span style={{ color: '#1F9A83', fontSize: '11px' }}>
-              Last synced: {new Date(offlineState.lastSynced).toLocaleTimeString()}
+          ) : connectionStatus === 'connected' && !offlineState.isSyncing ? (
+            <>
+              <span style={{ color: '#1F9A83', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span>●</span> Connected
+              </span>
+              {offlineState.lastSynced && (
+                <span style={{ color: '#1F9A83', fontSize: '11px' }}>
+                  Last synced: {new Date(offlineState.lastSynced).toLocaleTimeString()}
+                </span>
+              )}
+            </>
+          ) : (
+            <span style={{ color: '#1F9A83', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span>●</span> Connected
             </span>
           )}
           {offlineState.pendingChanges > 0 && offlineState.isOnline && !offlineState.isSyncing && (
