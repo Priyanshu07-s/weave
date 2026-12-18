@@ -571,15 +571,18 @@ async function main(): Promise<void> {
   console.log(`Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`);
   console.log(`Latency: p50 = ${p50.toFixed(0)} ms | p95 = ${p95.toFixed(0)} ms`);
 
+  if (failed === total) {
+    console.error(
+      "\nAll 20 boards failed (LLM endpoint unreachable or errored); skipping docs/RESULTS.md update.",
+    );
+    process.exit(1);
+  }
+
   appendResults([
     `- Method: 20 deterministic sample boards (8–25 sticky notes each) calling \`${model}\` at \`${baseUrl}\` (${isLocalhost ? "localhost proxy/gateway" : "remote API"}); latency measured from localhost client`,
     `- Valid 1st try: ${firstTryValid}/${total} (${validFirstTryPct.toFixed(1)}%) | Valid after retry: ${afterRetryValid}/${total} (${validAfterRetryPct.toFixed(1)}%) | Total valid: ${totalValidPct.toFixed(1)}% | Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`,
     `- Latency: p50 = ${p50.toFixed(0)} ms | p95 = ${p95.toFixed(0)} ms`,
   ]);
-
-  if (failed === total) {
-    process.exit(1);
-  }
 }
 
 main().catch((err) => {

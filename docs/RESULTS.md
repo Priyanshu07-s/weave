@@ -21,3 +21,9 @@
 - Clients: 5 | Objects: 1000 | Samples: 240
 - Remote propagation latency (localhost): p50 = 1.11 ms | p95 = 2.20 ms | mean = 1.24 ms (min 0.71 ms, max 4.00 ms)
 - Encoded Y.Doc state size (1,000 objects + 60 marker edits): 285.50 KB (292351 bytes)
+
+## AI Evaluation (2026-12-18)
+- Machine: AMD Ryzen 3 5300U with Radeon Graphics | Node v24.12.0
+- Method: 20 deterministic sample boards (8–25 sticky notes each) calling `auto:fast` at `http://127.0.0.1:31415/v1` (localhost proxy/gateway); latency measured from localhost client
+- Valid 1st try: 8/20 (40.0%) | Valid after retry: 2/20 (10.0%) | Total valid: 50.0% | Failed: 10/20 (50.0%)
+- Latency: p50 = 42568 ms | p95 = 70997 ms

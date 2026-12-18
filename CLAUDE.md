@@ -38,10 +38,15 @@ DONE:
   - Pure layout + fit-to-view (`web/src/board/organizeLayout.ts`): real note `w/h`, anchor to notes' bounding box top-left, column width = widest note + padding, titles above columns, `computeFitTransform` clamped to `[25%, 100%]`
   - Preview (`web/src/board/AIOrganizePreview.tsx`, `Canvas.tsx`, `Board.tsx`): renders in canvas coordinates under the Canvas transform, auto-fits viewport on preview, screen-fixed `AIOrganizeActionBar` overlay, `Escape` discards preview
   - Replace & remote sync (`web/src/board/aiClient.ts`, `doc.ts`, `types.ts`): AI titles marked `aiGenerated: true`, only `type === 'sticky'` sent to LLM, Accept deletes prior `aiGenerated` objects + moves notes + adds new titles in one `transactLocal`, `observeDeep` in `Board.subscribe` updates local & remote clients immediately
+- Day-12 measured tests recorded in `docs/RESULTS.md`:
+  - Convergence (`measured-convergence-offline.test.ts`): 3 real `Board`s + `HocuspocusProvider`s on in-process Hocuspocus server (localhost), 20/20 seeds passed (1,500 concurrent ops)
+  - Offline (`measured-convergence-offline.test.ts`): 3 clients, 1 disconnected, concurrent edits on all 3, reconnected with 0 lost edits
+  - Load (`measured-load.test.ts`): 5 clients, 1,000 objects, 240 WebSocket samples (localhost): p50 = 1.11 ms, p95 = 2.20 ms, encoded doc = 285.50 KB
+  - AI Eval (`npm run eval:ai` -> `server/scripts/eval-ai.ts`): 20 sample boards (`auto:fast` at `http://127.0.0.1:31415/v1`): 40.0% 1st-try, 10.0% after-retry (50.0% total valid), 50.0% failed, p50 = 42,568 ms, p95 = 70,997 ms
 
 IN PROGRESS / NEXT (in this order):
-1. Real tests with recorded numbers (see Testing section)
-2. Deploy, README, demo video
+1. Deploy, README (with architecture diagram & RESULTS.md numbers), demo video
+2. Automated MongoDB server-restart persistence test (outside sandbox / against real server process)
 
 OUT OF SCOPE (do NOT build, do NOT suggest): join/leave toasts, connectors, multi-select, auth/login, board listing/dashboard, rich text, templates, export, comments, version history, new object types. If you think something is needed, ASK first.
 
