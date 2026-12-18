@@ -30,6 +30,10 @@ DONE:
   - 30 new unit/integration tests with mocked LLM covering all edge cases (clean JSON, code fences, thinking text, retry on invalid, unknown IDs dropped, leftover notes to Unsorted, accept-as-one-undo)
   - All tests passing (40/40 server, 60/60 web), zero unhandled errors, both projects typecheck cleanly
   - Tagged `day-10-ai`
+- AI timeouts & status codes fix:
+  - Server (`server/src/ai.ts`, `server/src/index.ts`, `server/.env.example`): configurable `LLM_TIMEOUT_MS` (default 60000), `max_tokens: 1500`, JSON-only prompt + `<think>...</think>` stripping, retry once only on invalid model output (never on timeout/network/HTTP error), proper HTTP status codes (`504` timeout, `502` upstream HTTP error with status / network / invalid output, `429` rate limit, `400` invalid requests)
+  - Web (`web/src/board/aiClient.ts`, `Board.tsx`, `Toolbar.tsx`): 90s AbortController timeout and `"AI is taking longer than usual..."` notice after 15s while waiting
+  - Tests with mocked fetch: `server/src/__tests__/ai.test.ts` (36/36 pass; `persistence.test.ts` & `startup.test.ts` blocked by sandbox `EPERM` on `mongodb-memory-server`) and `web/src/board/__tests__/ai-organize.test.ts` (23/23 pass, 83/83 total web tests pass)
 
 IN PROGRESS / NEXT (in this order):
 1. Real tests with recorded numbers (see Testing section)

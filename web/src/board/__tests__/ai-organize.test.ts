@@ -4,7 +4,16 @@
  */
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import React, { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { getBoard } from '../doc';
+import {
+  AI_REQUEST_TIMEOUT_MS,
+  AI_SLOW_NOTICE_MS,
+  AI_SLOW_NOTICE_TEXT,
+  organizeNotesWithAI,
+} from '../aiClient';
+import { OrganizeAIButton } from '../../toolbar/Toolbar';
 import type { StickyNote } from '../types';
 
 // Mock fetch globally
@@ -39,64 +48,9 @@ function getStickyNotes(board: ReturnType<typeof getBoard>): StickyNote[] {
   return board.getAllObjects().filter((o): o is StickyNote => o.type === 'sticky');
 }
 
-// Helper to simulate the handleOrganizeWithAI logic
-async function callOrganizeAPI(notes: StickyNote[], apiUrl: string = 'http://localhost:1234') {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45_000);
-
-  try {
-    // Use default if empty string
-    const baseUrl = apiUrl || 'http://localhost:1234';
-    const url = `${baseUrl.replace(/\/+$/, '')}/api/ai/organize`;
-
-    console.log('[AI Organize] POST', url);
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        notes: notes.map(n => ({ id: n.id, type: n.type, text: n.text, x: n.x, y: n.y })),
-      }),
-      signal: controller.signal,
-    });
-
-    console.log('[AI Organize] Response status:', response.status);
-
-    let data: unknown;
-    try {
-      data = await response.json();
-    } catch {
-      data = { success: false, error: 'Invalid JSON response from server' };
-    }
-
-    if (!response.ok) {
-      const errorMsg = (data as any)?.error || `HTTP ${response.status}: ${response.statusText}`;
-      console.error('[AI Organize] Error:', errorMsg, 'Status:', response.status);
-      throw new Error(errorMsg);
-    }
-
-    if (!(data as any)?.success) {
-      const errorMsg = (data as any)?.error || 'Server returned success: false';
-      console.error('[AI Organize] Error:', errorMsg);
-      throw new Error(errorMsg);
-    }
-
-    return (data as any).data.columns;
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      console.error('[AI Organize] Timeout after 45s');
-      throw new Error('Request timed out (45s). Server may be busy.');
-    } else if (error instanceof TypeError && error.message.includes('fetch')) {
-      console.error('[AI Organize] Network error:', error);
-      throw new Error('Server unreachable. Check your connection.');
-    } else {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error('[AI Organize] Failed:', msg);
-      throw error;
-    }
-  } finally {
-    clearTimeout(timeoutId);
-  }
+// Call the real web AI client helper
+async function callOrganizeAPI(notes: StickyNote[], apiUrl?: string) {
+  return organizeNotesWithAI(notes, { apiUrl });
 }
 
 describe('AI Organize Feature', () => {
@@ -273,7 +227,7 @@ describe('AI Organize Feature', () => {
       const abortError = new DOMException('Aborted', 'AbortError');
       mockFetch.mockRejectedValueOnce(abortError);
 
-      await expect(callOrganizeAPI(stickyNotes)).rejects.toThrow('Request timed out (45s). Server may be busy.');
+      await expect(callOrganizeAPI(stickyNotes)).rejects.toThrow('Request timed out (90s). Server may be busy.');
       expect(board.objectsMap.size).toBe(2);
     });
 
@@ -529,7 +483,7 @@ describe('AI Organize Feature', () => {
         // Expected
       }
 
-      expect(consoleErrorSpy).toHaveBeenCalledWith('[AI Organize] Timeout after 45s');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('[AI Organize] Timeout after 90s');
 
       consoleErrorSpy.mockRestore();
     });
@@ -551,6 +505,134 @@ describe('AI Organize Feature', () => {
       expect(consoleErrorSpy).toHaveBeenCalledWith('[AI Organize] Network error:', expect.any(TypeError));
 
       consoleErrorSpy.mockRestore();
+    });
+  });
+
+  describe('Timeout and Long-Wait Indicator', () => {
+    let container: HTMLDivElement;
+    let root: Root | null = null;
+    let prevActEnv: unknown;
+
+    beforeEach(() => {
+      prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      container = document.createElement('div');
+      document.body.appendChild(container);
+    });
+
+    afterEach(() => {
+      if (root) {
+        act(() => {
+          root!.unmount();
+        });
+        root = null;
+      }
+      container.remove();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    });
+
+    it('should abort request after 90s timeout', async () => {
+      const { board } = createTestBoard('ai-test-90s-abort', 2);
+      const stickyNotes = getStickyNotes(board);
+
+      expect(AI_REQUEST_TIMEOUT_MS).toBe(90_000);
+
+      mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      });
+
+      const promise = organizeNotesWithAI(stickyNotes);
+      const expectation = expect(promise).rejects.toThrow('Request timed out (90s). Server may be busy.');
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      await expectation;
+    });
+
+    it('should show "AI is taking longer than usual..." in UI after 15s while waiting', async () => {
+      const { board } = createTestBoard('ai-test-slow-ui', 2);
+      const stickyNotes = getStickyNotes(board);
+
+      expect(AI_SLOW_NOTICE_MS).toBe(15_000);
+      expect(AI_SLOW_NOTICE_TEXT).toBe('AI is taking longer than usual...');
+
+      let resolveFetch!: (val: unknown) => void;
+      mockFetch.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          })
+      );
+
+      function Harness() {
+        const [isLoading, setIsLoading] = useState(false);
+        const [statusMessage, setStatusMessage] = useState<string | null>(null);
+        const [error, setError] = useState<string | null>(null);
+
+        const handleClick = async () => {
+          setIsLoading(true);
+          setError(null);
+          setStatusMessage(null);
+          try {
+            await organizeNotesWithAI(stickyNotes, {
+              onSlowWait: () => setStatusMessage(AI_SLOW_NOTICE_TEXT),
+            });
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setStatusMessage(null);
+            setIsLoading(false);
+          }
+        };
+
+        return React.createElement(OrganizeAIButton, {
+          stickyNoteCount: stickyNotes.length,
+          onClick: handleClick,
+          isLoading,
+          error,
+          statusMessage,
+        });
+      }
+
+      root = createRoot(container);
+      await act(async () => {
+        root!.render(React.createElement(Harness));
+      });
+
+      const button = container.querySelector('button');
+      expect(button).not.toBeNull();
+
+      await act(async () => {
+        button!.click();
+      });
+
+      // Before 15s: slow notice is not shown yet
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(14_900);
+      });
+      expect(container.textContent).not.toContain('AI is taking longer than usual...');
+
+      // After 15s: slow notice appears while still waiting
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(container.textContent).toContain('AI is taking longer than usual...');
+
+      // Once fetch resolves, loading & slow notice clear
+      await act(async () => {
+        resolveFetch({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { columns: [{ title: 'Col', noteIds: stickyNotes.map((n) => n.id) }] },
+          }),
+        });
+      });
+      expect(container.textContent).not.toContain('AI is taking longer than usual...');
     });
   });
 });

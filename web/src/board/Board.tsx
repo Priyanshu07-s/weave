@@ -25,6 +25,7 @@ import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
 import { AIOrganizePreview, type AIColumn } from './AIOrganizePreview';
+import { AI_SLOW_NOTICE_TEXT, organizeNotesWithAI } from './aiClient';
 import type { StickyNote } from './types';
 
 export function Board() {
@@ -62,6 +63,7 @@ export function Board() {
   const [aiPreviewColumns, setAiPreviewColumns] = useState<AIColumn[] | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiStatusMessage, setAiStatusMessage] = useState<string | null>(null);
 
   const objects = useBoardObjects(boardId);
   const { undo, redo, canUndo, canRedo } = useUndoRedo(boardId);
@@ -436,71 +438,20 @@ export function Board() {
 
     setAiLoading(true);
     setAiError(null);
+    setAiStatusMessage(null);
     setAiPreviewColumns(null);
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 45_000);
-
     try {
-      const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:1234').replace(/\/+$/, '');
-      const url = `${apiUrl}/api/ai/organize`;
-
-      console.log('[AI Organize] POST', url);
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          notes: stickyNotes.map(n => ({
-            id: n.id,
-            type: n.type,
-            text: n.text,
-            x: n.x,
-            y: n.y,
-          })),
-        }),
-        signal: controller.signal,
+      const columns = await organizeNotesWithAI(stickyNotes, {
+        onSlowWait: () => setAiStatusMessage(AI_SLOW_NOTICE_TEXT),
       });
-
-      console.log('[AI Organize] Response status:', response.status);
-
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        data = { success: false, error: 'Invalid JSON response from server' };
-      }
-
-      if (!response.ok) {
-        const errorMsg = (data as any)?.error || `HTTP ${response.status}: ${response.statusText}`;
-        console.error('[AI Organize] Error:', errorMsg, 'Status:', response.status);
-        throw new Error(errorMsg);
-      }
-
-      if (!(data as any)?.success) {
-        const errorMsg = (data as any)?.error || 'Server returned success: false';
-        console.error('[AI Organize] Error:', errorMsg);
-        throw new Error(errorMsg);
-      }
-
-      setAiPreviewColumns((data as any).data.columns);
+      setAiPreviewColumns(columns);
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        console.error('[AI Organize] Timeout after 45s');
-        setAiError('Request timed out (45s). Server may be busy.');
-      } else if (error instanceof TypeError && error.message.includes('fetch')) {
-        console.error('[AI Organize] Network error:', error);
-        setAiError('Server unreachable. Check your connection.');
-      } else {
-        const msg = error instanceof Error ? error.message : String(error);
-        console.error('[AI Organize] Failed:', msg);
-        setAiError(msg);
-      }
+      const msg = error instanceof Error ? error.message : String(error);
+      setAiError(msg);
       setAiPreviewColumns(null);
     } finally {
-      clearTimeout(timeoutId);
+      setAiStatusMessage(null);
       setAiLoading(false);
     }
   }, [stickyNotes]);
@@ -780,6 +731,7 @@ export function Board() {
           onClick={handleOrganizeWithAI}
           isLoading={aiLoading}
           error={aiError}
+          statusMessage={aiStatusMessage}
         />
       </Toolbar>
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>

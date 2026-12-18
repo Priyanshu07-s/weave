@@ -13,6 +13,46 @@ declare const process: {
 const LLM_BASE_URL = process.env.LLM_BASE_URL || "http://localhost:31415/v1";
 const LLM_API_KEY = process.env.LLM_API_KEY || "";
 const LLM_MODEL = process.env.LLM_MODEL || "auto:smart";
+const DEFAULT_LLM_TIMEOUT_MS = 60_000;
+const LLM_MAX_TOKENS = 1500;
+
+/**
+ * Get per-attempt LLM timeout in milliseconds from LLM_TIMEOUT_MS (default 60000)
+ */
+export function getLlmTimeoutMs(): number {
+  const raw = process.env.LLM_TIMEOUT_MS;
+  if (!raw) return DEFAULT_LLM_TIMEOUT_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LLM_TIMEOUT_MS;
+}
+
+export class LLMTimeoutError extends Error {
+  readonly statusCode = 504;
+  constructor(timeoutMs: number) {
+    super(
+      `AI request timed out after ${Math.round(timeoutMs / 1000)}s. Please try again.`,
+    );
+    this.name = "LLMTimeoutError";
+  }
+}
+
+export class LLMUpstreamStatusError extends Error {
+  readonly statusCode = 502;
+  readonly upstreamStatus: number;
+  constructor(upstreamStatus: number) {
+    super(`AI service returned HTTP ${upstreamStatus}. Please try again.`);
+    this.name = "LLMUpstreamStatusError";
+    this.upstreamStatus = upstreamStatus;
+  }
+}
+
+export class LLMNetworkError extends Error {
+  readonly statusCode = 502;
+  constructor() {
+    super("Unable to reach AI service. Please try again.");
+    this.name = "LLMNetworkError";
+  }
+}
 
 // Rate limiting: 5 requests per minute per IP
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -68,12 +108,21 @@ export function checkRateLimit(ip: string): boolean {
 }
 
 /**
+ * Strip <think>...</think> blocks emitted by reasoning models before JSON extraction
+ */
+export function stripThinkBlocks(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+/**
  * Extract the first balanced JSON object from a string
  * Handles models that "think out loud" or wrap JSON in code fences
  */
 export function extractFirstJsonObject(text: string): string | null {
+  const cleaned = stripThinkBlocks(text);
+
   // Try to find JSON in code fences first
-  const codeFenceMatch = text.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);
+  const codeFenceMatch = cleaned.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/);
   if (codeFenceMatch) {
     return codeFenceMatch[1];
   }
@@ -82,8 +131,8 @@ export function extractFirstJsonObject(text: string): string | null {
   let braceCount = 0;
   let startIndex = -1;
 
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
+  for (let i = 0; i < cleaned.length; i++) {
+    const char = cleaned[i];
 
     if (char === "{") {
       if (braceCount === 0) {
@@ -94,7 +143,7 @@ export function extractFirstJsonObject(text: string): string | null {
       if (braceCount > 0) {
         braceCount--;
         if (braceCount === 0 && startIndex !== -1) {
-          return text.slice(startIndex, i + 1);
+          return cleaned.slice(startIndex, i + 1);
         }
       }
     }
@@ -129,10 +178,12 @@ Rules:
 - Every note must appear in exactly one column
 - Use 2-5 columns
 - Column titles should be concise (1-3 words)
-- Output ONLY the JSON object, no explanation, no markdown`;
+- Do not think out loud or include reasoning
+- Output ONLY the raw JSON object, no explanation, no markdown`;
 
+  const timeoutMs = getLlmTimeoutMs();
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30_000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${LLM_BASE_URL}/chat/completions`, {
@@ -147,11 +198,11 @@ Rules:
           {
             role: "system",
             content:
-              "You are a helpful assistant that outputs only valid JSON.",
+              "Output ONLY a valid JSON object. Do not include thinking, reasoning, explanations, or markdown.",
           },
           { role: "user", content: prompt },
         ],
-        max_tokens: 2000,
+        max_tokens: LLM_MAX_TOKENS,
         temperature: 0.1,
       }),
       signal: controller.signal,
@@ -160,8 +211,7 @@ Rules:
     clearTimeout(timeoutId);
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`LLM API error: ${response.status} ${errorText}`);
+      throw new LLMUpstreamStatusError(response.status);
     }
 
     const data = (await response.json()) as {
@@ -172,10 +222,13 @@ Rules:
     return content;
   } catch (error) {
     clearTimeout(timeoutId);
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error("LLM request timed out after 30 seconds");
+    if (error instanceof LLMUpstreamStatusError) {
+      throw error;
     }
-    throw error;
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new LLMTimeoutError(timeoutMs);
+    }
+    throw new LLMNetworkError();
   }
 }
 
@@ -241,18 +294,20 @@ export function validateAndCleanResponse(
 }
 
 /**
- * Organize notes with AI (with one retry on invalid output)
+ * Organize notes with AI (retries once ONLY on invalid model output, never on timeout/network/HTTP error)
  */
 export async function organizeWithAI(
   notes: OrganizeRequest["notes"],
   ip: string,
 ): Promise<
-  { success: true; data: OrganizeResponse } | { success: false; error: string }
+  | { success: true; data: OrganizeResponse }
+  | { success: false; error: string; statusCode: number }
 > {
   // Rate limiting
   if (!checkRateLimit(ip)) {
     return {
       success: false,
+      statusCode: 429,
       error: "Rate limit exceeded. Please try again in a minute.",
     };
   }
@@ -262,6 +317,7 @@ export async function organizeWithAI(
   if (!validation.success) {
     return {
       success: false,
+      statusCode: 400,
       error: "Invalid request: " + validation.error.message,
     };
   }
@@ -270,17 +326,21 @@ export async function organizeWithAI(
 
   // Check for duplicate IDs in input
   if (validNoteIds.size !== notes.length) {
-    return { success: false, error: "Duplicate note IDs in request" };
+    return {
+      success: false,
+      statusCode: 400,
+      error: "Duplicate note IDs in request",
+    };
   }
 
-  // Call LLM (with one retry on invalid output)
-  let lastError: string | null = null;
+  // Call LLM (retry once only when model output is empty or invalid JSON/schema)
+  let lastError = "AI returned an invalid response. Please try again.";
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const rawResponse = await callLLM(notes);
       if (!rawResponse) {
-        lastError = "Empty response from LLM";
+        lastError = "AI returned an empty response. Please try again.";
         continue;
       }
 
@@ -289,23 +349,31 @@ export async function organizeWithAI(
         return { success: true, data: validated };
       }
 
-      lastError = "Invalid JSON structure from LLM";
+      lastError = "AI returned an invalid response. Please try again.";
     } catch (error) {
-      lastError = error instanceof Error ? error.message : "Unknown error";
-      // Don't retry on rate limit or auth errors
       if (
-        lastError.includes("401") ||
-        lastError.includes("403") ||
-        lastError.includes("429")
+        error instanceof LLMTimeoutError ||
+        error instanceof LLMUpstreamStatusError ||
+        error instanceof LLMNetworkError
       ) {
-        break;
+        return {
+          success: false,
+          statusCode: error.statusCode,
+          error: error.message,
+        };
       }
+      return {
+        success: false,
+        statusCode: 502,
+        error: "Unable to reach AI service. Please try again.",
+      };
     }
   }
 
   return {
     success: false,
-    error: lastError || "Failed to organize notes. Please try again.",
+    statusCode: 502,
+    error: lastError,
   };
 }
 

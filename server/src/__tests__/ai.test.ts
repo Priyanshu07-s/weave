@@ -13,12 +13,15 @@ global.fetch = mockFetch;
 // Now import the module - fetch will be mocked
 import {
   extractFirstJsonObject,
+  stripThinkBlocks,
   validateAndCleanResponse,
   OrganizeRequestSchema,
   ColumnSchema,
   OrganizeResponseSchema,
   rateLimitMap,
   organizeWithAI,
+  getLlmTimeoutMs,
+  callLLM,
   type OrganizeRequest,
   type OrganizeResponse,
 } from '../ai.js';
@@ -69,6 +72,55 @@ describe('AI Organize Feature', () => {
     it('should return null for empty string', () => {
       const result = extractFirstJsonObject('');
       expect(result).toBeNull();
+    });
+
+    it('should strip <think>...</think> blocks before extracting JSON', () => {
+      const text = '<think>Let me consider { "wrong": 1 } first.</think>\n{"columns": [{"title": "Real", "noteIds": ["1"]}]}';
+      expect(stripThinkBlocks(text)).toBe('{"columns": [{"title": "Real", "noteIds": ["1"]}]}');
+      expect(extractFirstJsonObject(text)).toBe('{"columns": [{"title": "Real", "noteIds": ["1"]}]}');
+    });
+
+    it('should strip multiple case-insensitive <THINK> blocks', () => {
+      const text = '<THINK>reasoning {a:1}</THINK>{"columns": [{"title": "T", "noteIds": ["1"]}]}\n<think>trailing</think>';
+      expect(extractFirstJsonObject(text)).toBe('{"columns": [{"title": "T", "noteIds": ["1"]}]}');
+    });
+  });
+
+  describe('LLM configuration and prompt', () => {
+    it('should default LLM_TIMEOUT_MS to 60000 and read env override', () => {
+      const original = process.env.LLM_TIMEOUT_MS;
+      delete process.env.LLM_TIMEOUT_MS;
+      expect(getLlmTimeoutMs()).toBe(60_000);
+
+      process.env.LLM_TIMEOUT_MS = '12000';
+      expect(getLlmTimeoutMs()).toBe(12_000);
+
+      if (original === undefined) {
+        delete process.env.LLM_TIMEOUT_MS;
+      } else {
+        process.env.LLM_TIMEOUT_MS = original;
+      }
+    });
+
+    it('should send max_tokens 1500 and JSON-only instructions', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: '{"columns": [{"title": "A", "noteIds": ["1"]}]}' } }],
+        }),
+      });
+
+      await callLLM([
+        { id: '1', type: 'sticky', text: 'Alpha', x: 0, y: 0 },
+        { id: '2', type: 'sticky', text: 'Beta', x: 10, y: 10 },
+      ]);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+      expect(body.max_tokens).toBe(1500);
+      expect(body.messages[0].content).toContain('ONLY');
+      expect(body.messages[1].content).toContain('Output ONLY');
+      expect(body.messages[1].content).toContain('"Alpha"');
     });
   });
 
@@ -282,7 +334,7 @@ describe('AI Organize Feature', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
-    it('should fail after two invalid attempts', async () => {
+    it('should fail with 502 after two invalid output attempts', async () => {
       const mockNotes = [
         { id: '1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
         { id: '2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
@@ -301,10 +353,13 @@ describe('AI Organize Feature', () => {
       const result = await organizeWithAI(mockNotes, '127.0.0.3');
 
       expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.statusCode).toBe(502);
+      }
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
-    it('should reject when rate limited', async () => {
+    it('should reject with 429 when rate limited', async () => {
       // Pre-fill rate limit for this IP
       const rateLimitIP = '127.0.0.4';
       const now = Date.now();
@@ -318,11 +373,14 @@ describe('AI Organize Feature', () => {
       const result = await organizeWithAI(mockNotes, rateLimitIP);
 
       expect(result.success).toBe(false);
-      expect(result.success === false && result.error).toContain('Rate limit');
+      if (!result.success) {
+        expect(result.statusCode).toBe(429);
+        expect(result.error).toContain('Rate limit');
+      }
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it('should reject request with duplicate note IDs', async () => {
+    it('should reject with 400 for invalid request or duplicate note IDs', async () => {
       const mockNotes = [
         { id: '1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
         { id: '1', type: 'sticky', text: 'Note 2', x: 200, y: 200 }, // duplicate ID
@@ -331,11 +389,23 @@ describe('AI Organize Feature', () => {
       const result = await organizeWithAI(mockNotes, '127.0.0.5');
 
       expect(result.success).toBe(false);
-      expect(result.success === false && result.error).toContain('Duplicate');
+      if (!result.success) {
+        expect(result.statusCode).toBe(400);
+        expect(result.error).toContain('Duplicate');
+      }
       expect(mockFetch).not.toHaveBeenCalled();
+
+      const tooFew = await organizeWithAI(
+        [{ id: '1', type: 'sticky', text: 'Only one', x: 0, y: 0 }],
+        '127.0.0.5',
+      );
+      expect(tooFew.success).toBe(false);
+      if (!tooFew.success) {
+        expect(tooFew.statusCode).toBe(400);
+      }
     });
 
-    it('should handle LLM timeout error', async () => {
+    it('should return 504 on LLM timeout and NOT retry', async () => {
       const mockNotes = [
         { id: '1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
         { id: '2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
@@ -349,7 +419,51 @@ describe('AI Organize Feature', () => {
       const result = await organizeWithAI(mockNotes, '127.0.0.6');
 
       expect(result.success).toBe(false);
-      expect(result.success === false && result.error).toContain('timed out');
+      if (!result.success) {
+        expect(result.statusCode).toBe(504);
+        expect(result.error).toContain('timed out');
+      }
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should return 502 with upstream status code on LLM error status and NOT retry', async () => {
+      const mockNotes = [
+        { id: '1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: '2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        text: async () => 'upstream error containing secret',
+      });
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.7');
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.statusCode).toBe(502);
+        expect(result.error).toContain('503');
+        expect(result.error).not.toContain('secret');
+      }
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should return 502 on network error and NOT retry', async () => {
+      const mockNotes = [
+        { id: '1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: '2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+
+      mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.8');
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.statusCode).toBe(502);
+      }
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
   });
 

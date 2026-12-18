@@ -310,10 +310,19 @@ const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse
         return;
       }
 
-      const result = await organizeWithAI((requestData as { notes: Array<{ id: string; type: string; text: string; x: number; y: number }> }).notes, ip);
+      const notes =
+        requestData && typeof requestData === 'object' && 'notes' in requestData
+          ? (requestData as { notes: Array<{ id: string; type: string; text: string; x: number; y: number }> }).notes
+          : undefined;
+      const result = await organizeWithAI(notes as Array<{ id: string; type: string; text: string; x: number; y: number }>, ip);
 
-      res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(result));
+      if (result.success) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, data: result.data }));
+      } else {
+        res.writeHead(result.statusCode, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: result.error }));
+      }
     } catch (error) {
       console.error('AI organize error:', error);
       res.writeHead(500, { 'Content-Type': 'application/json' });

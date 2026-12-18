@@ -246,9 +246,16 @@ export interface OrganizeAIButtonProps {
   onClick: () => void;
   isLoading?: boolean;
   error?: string | null;
+  statusMessage?: string | null;
 }
 
-export function OrganizeAIButton({ stickyNoteCount, onClick, isLoading = false, error = null }: OrganizeAIButtonProps) {
+export function OrganizeAIButton({
+  stickyNoteCount,
+  onClick,
+  isLoading = false,
+  error = null,
+  statusMessage = null,
+}: OrganizeAIButtonProps) {
   const isEnabled = stickyNoteCount >= 2 && !isLoading;
   const hasError = !!error;
 
@@ -307,6 +314,20 @@ export function OrganizeAIButton({ stickyNoteCount, onClick, isLoading = false, 
           </span>
         )}
       </button>
+      {isLoading && statusMessage && !hasError && (
+        <span
+          role="status"
+          style={{
+            fontSize: '11px',
+            color: '#666',
+            fontWeight: 500,
+            textAlign: 'center',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {statusMessage}
+        </span>
+      )}
       {hasError && (
         <span style={{
           fontSize: '11px',
