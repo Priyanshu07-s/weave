@@ -10,7 +10,7 @@ import type { BoardObject, BoardObjectInput } from './types';
 // Map of boardId to Board instance
 const boards = new Map<string, Board>();
 
-class Board {
+export class Board {
   doc: Y.Doc;
   objectsMap: Y.Map<Y.Map<any>>; // Map of objectId -> Y.Map (nested map for each object)
   metaMap: Y.Map<any>;
@@ -137,7 +137,7 @@ class Board {
     this.objectsMap.forEach((objMap, id) => {
       objects.push(this.mapToObject(id, objMap));
     });
-    return objects.sort((a, b) => a.zIndex - b.zIndex);
+    return objects.sort((a, b) => a.zIndex - b.zIndex || a.id.localeCompare(b.id));
   }
 
   subscribe(callback: (objects: BoardObject[]) => void): () => void {
