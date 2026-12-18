@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "check": "tsx scripts/check-connections.ts",
     "inspect": "tsx scripts/inspect-board.ts",
+    "eval:ai": "tsx scripts/eval-ai.ts",
     "test": "vitest run"
   },
   "dependencies": {
