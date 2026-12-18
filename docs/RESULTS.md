@@ -14,3 +14,10 @@
 - Machine: AMD Ryzen 3 5300U with Radeon Graphics | Node v24.12.0
 - Method: 3 real `Board` clients on an in-process `@hocuspocus/server` (`127.0.0.1` localhost); 1 client disconnected, concurrent adds + field-level edits applied on all 3, then reconnected
 - Result: PASS (3/3 clients converged to 7 identical objects, 0 lost edits, field-level merge preserved)
+
+## Load & Remote Latency Test (2026-12-18)
+- Machine: AMD Ryzen 3 5300U with Radeon Graphics | Node v24.12.0
+- Method: 5 real `Board` clients connected via 5 `HocuspocusProvider`s to an in-process `@hocuspocus/server` over real WebSockets on `127.0.0.1` (**localhost**); 1,000 objects in board; 60 rotated marker updates observed by 4 remote clients each
+- Clients: 5 | Objects: 1000 | Samples: 240
+- Remote propagation latency (localhost): p50 = 1.11 ms | p95 = 2.20 ms | mean = 1.24 ms (min 0.71 ms, max 4.00 ms)
+- Encoded Y.Doc state size (1,000 objects + 60 marker edits): 285.50 KB (292351 bytes)
