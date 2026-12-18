@@ -107,11 +107,84 @@ export function checkRateLimit(ip: string): boolean {
   return true;
 }
 
+export type FailureBucket =
+  | "timeout"
+  | "upstream_error_status"
+  | "network_error"
+  | "empty_response"
+  | "no_json_found"
+  | "json_parse_error"
+  | "schema_error"
+  | "empty_columns";
+
+export type DiagnoseResponseResult =
+  | { ok: true; data: OrganizeResponse }
+  | {
+      ok: false;
+      bucket: FailureBucket;
+      reason: string;
+      zodPath?: string;
+    };
+
+/**
+ * Check if JSON response_format should be sent (LLM_JSON_MODE=true)
+ */
+export function isJsonModeEnabled(): boolean {
+  return process.env.LLM_JSON_MODE === "true";
+}
+
 /**
  * Strip <think>...</think> blocks emitted by reasoning models before JSON extraction
  */
 export function stripThinkBlocks(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+/**
+ * Scan balanced JSON object {...} or array [...] starting at `startIndex`, respecting string literals.
+ */
+function scanBalancedJson(
+  text: string,
+  startIndex: number,
+  openChar: "{" | "[",
+  closeChar: "}" | "]",
+): string | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = startIndex; i < text.length; i++) {
+    const char = text[i];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (char === openChar) {
+      depth++;
+    } else if (char === closeChar) {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0) {
+          return text.slice(startIndex, i + 1);
+        }
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -127,29 +200,39 @@ export function extractFirstJsonObject(text: string): string | null {
     return codeFenceMatch[1];
   }
 
-  // Find the first balanced JSON object
-  let braceCount = 0;
-  let startIndex = -1;
+  const startIndex = cleaned.indexOf("{");
+  if (startIndex === -1) return null;
+  return scanBalancedJson(cleaned, startIndex, "{", "}");
+}
 
-  for (let i = 0; i < cleaned.length; i++) {
-    const char = cleaned[i];
+/**
+ * Extract the first balanced JSON value (object {...} or top-level array [...])
+ */
+export function extractFirstJsonValue(text: string): string | null {
+  const cleaned = stripThinkBlocks(text);
 
-    if (char === "{") {
-      if (braceCount === 0) {
-        startIndex = i;
-      }
-      braceCount++;
-    } else if (char === "}") {
-      if (braceCount > 0) {
-        braceCount--;
-        if (braceCount === 0 && startIndex !== -1) {
-          return cleaned.slice(startIndex, i + 1);
-        }
-      }
-    }
+  const codeFenceMatch = cleaned.match(/```(?:json)?\s*([\[{][\s\S]*?[\]}])\s*```/);
+  if (codeFenceMatch) {
+    return codeFenceMatch[1];
   }
 
-  return null;
+  const objIndex = cleaned.indexOf("{");
+  const arrIndex = cleaned.indexOf("[");
+
+  if (objIndex === -1 && arrIndex === -1) {
+    return null;
+  }
+
+  if (arrIndex !== -1 && (objIndex === -1 || arrIndex < objIndex)) {
+    return scanBalancedJson(cleaned, arrIndex, "[", "]");
+  }
+
+  return scanBalancedJson(cleaned, objIndex, "{", "}");
+}
+
+export interface CallLLMOptions {
+  model?: string;
+  retryError?: string;
 }
 
 /**
@@ -157,33 +240,52 @@ export function extractFirstJsonObject(text: string): string | null {
  */
 export async function callLLM(
   notes: OrganizeRequest["notes"],
+  options: CallLLMOptions = {},
 ): Promise<string | null> {
   const noteList = notes
     .map((n) => JSON.stringify({ id: n.id, text: n.text, x: n.x, y: n.y }))
     .join("\n");
 
-  const prompt = `Organize these sticky notes into thematic columns for a roadmap.
+  const retryHint = options.retryError
+    ? `\n\nIMPORTANT: Your previous response was invalid (${options.retryError}). Fix that exact issue and output ONLY valid JSON.`
+    : "";
+
+  const prompt = `Organize these sticky notes into 2-5 thematic columns for a roadmap.
 
 Notes:
 ${noteList}
 
-Output ONLY valid JSON in this exact format:
-{
-  "columns": [
-    { "title": "Column Title", "noteIds": ["note-id-1", "note-id-2"] }
-  ]
-}
+Example output shape:
+{"columns":[{"title":"Frontend","noteIds":["note-1","note-2"]},{"title":"Backend","noteIds":["note-3"]}]}
 
 Rules:
-- Every note must appear in exactly one column
 - Use 2-5 columns
-- Column titles should be concise (1-3 words)
-- Do not think out loud or include reasoning
-- Output ONLY the raw JSON object, no explanation, no markdown`;
+- Column titles: max 40 characters
+- Include every note id from Notes above exactly once
+- Copy each note id character-for-character (never invent or alter ids)
+- Output ONLY the raw JSON object, no thinking, no explanation, no markdown${retryHint}`;
 
   const timeoutMs = getLlmTimeoutMs();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  const requestBody: Record<string, unknown> = {
+    model: options.model || LLM_MODEL,
+    messages: [
+      {
+        role: "system",
+        content:
+          "Output ONLY a valid JSON object matching the requested schema. Do not include thinking, reasoning, explanations, or markdown.",
+      },
+      { role: "user", content: prompt },
+    ],
+    max_tokens: LLM_MAX_TOKENS,
+    temperature: 0,
+  };
+
+  if (isJsonModeEnabled()) {
+    requestBody.response_format = { type: "json_object" };
+  }
 
   try {
     const response = await fetch(`${LLM_BASE_URL}/chat/completions`, {
@@ -192,19 +294,7 @@ Rules:
         "Content-Type": "application/json",
         Authorization: `Bearer ${LLM_API_KEY}`,
       },
-      body: JSON.stringify({
-        model: LLM_MODEL,
-        messages: [
-          {
-            role: "system",
-            content:
-              "Output ONLY a valid JSON object. Do not include thinking, reasoning, explanations, or markdown.",
-          },
-          { role: "user", content: prompt },
-        ],
-        max_tokens: LLM_MAX_TOKENS,
-        temperature: 0.1,
-      }),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
 
@@ -232,34 +322,99 @@ Rules:
   }
 }
 
+const TolerantColumnSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((s) => s.slice(0, 100)),
+  noteIds: z.array(
+    z.union([z.string(), z.number()]).transform((v) => String(v)),
+  ),
+});
+
+const TolerantResponseSchema = z.object({
+  columns: z.array(TolerantColumnSchema).min(1),
+});
+
 /**
- * Validate and clean the LLM response
+ * Diagnose, normalize, validate, and clean an LLM response with tolerant parsing.
  */
-export function validateAndCleanResponse(
+export function diagnoseAndCleanResponse(
   rawResponse: string,
   validNoteIds: Set<string>,
-): OrganizeResponse | null {
-  // Extract JSON from response
-  const jsonStr = extractFirstJsonObject(rawResponse);
-  if (!jsonStr) {
-    return null;
+): DiagnoseResponseResult {
+  if (!rawResponse || !rawResponse.trim()) {
+    return {
+      ok: false,
+      bucket: "empty_response",
+      reason: "Empty response from LLM",
+    };
   }
 
-  // Parse JSON
+  const jsonStr = extractFirstJsonValue(rawResponse);
+  if (!jsonStr) {
+    return {
+      ok: false,
+      bucket: "no_json_found",
+      reason: "No JSON object or array found in response",
+    };
+  }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonStr);
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      bucket: "json_parse_error",
+      reason: `JSON parse error: ${err instanceof Error ? err.message : "invalid JSON"}`,
+    };
   }
 
-  // Validate with zod
-  const result = OrganizeResponseSchema.safeParse(parsed);
+  // Normalize {"data": {...}} wrapper or top-level array of columns
+  let normalized: unknown = parsed;
+  if (
+    normalized &&
+    typeof normalized === "object" &&
+    !Array.isArray(normalized) &&
+    "data" in normalized &&
+    (normalized as { data?: unknown }).data !== undefined
+  ) {
+    normalized = (normalized as { data: unknown }).data;
+  }
+  if (Array.isArray(normalized)) {
+    normalized = { columns: normalized };
+  }
+
+  if (
+    normalized &&
+    typeof normalized === "object" &&
+    !Array.isArray(normalized) &&
+    "columns" in normalized &&
+    Array.isArray((normalized as { columns: unknown }).columns) &&
+    (normalized as { columns: unknown[] }).columns.length === 0
+  ) {
+    return {
+      ok: false,
+      bucket: "empty_columns",
+      reason: "columns array is empty",
+    };
+  }
+
+  const result = TolerantResponseSchema.safeParse(normalized);
   if (!result.success) {
-    return null;
+    const issue = result.error.issues[0];
+    const zodPath = issue?.path?.length ? issue.path.join(".") : "(root)";
+    return {
+      ok: false,
+      bucket: "schema_error",
+      zodPath,
+      reason: `Schema error at ${zodPath}: ${issue?.message || result.error.message}`,
+    };
   }
 
-  // Clean: drop unknown and duplicate noteIds
+  // Clean: drop unknown, duplicate, and empty columns (ignoring extra keys via schema)
   const usedNoteIds = new Set<string>();
   const cleanedColumns = result.data.columns
     .map((col) => {
@@ -274,9 +429,12 @@ export function validateAndCleanResponse(
     })
     .filter((col) => col.noteIds.length > 0);
 
-  // If all columns were filtered out, return null
   if (cleanedColumns.length === 0) {
-    return null;
+    return {
+      ok: false,
+      bucket: "empty_columns",
+      reason: "All columns were empty after dropping unknown noteIds",
+    };
   }
 
   // Add leftover notes to "Unsorted" column
@@ -290,11 +448,23 @@ export function validateAndCleanResponse(
     });
   }
 
-  return { columns: cleanedColumns };
+  return { ok: true, data: { columns: cleanedColumns } };
 }
 
 /**
- * Organize notes with AI (retries once ONLY on invalid model output, never on timeout/network/HTTP error)
+ * Validate and clean the LLM response
+ */
+export function validateAndCleanResponse(
+  rawResponse: string,
+  validNoteIds: Set<string>,
+): OrganizeResponse | null {
+  const diagnosed = diagnoseAndCleanResponse(rawResponse, validNoteIds);
+  return diagnosed.ok ? diagnosed.data : null;
+}
+
+/**
+ * Organize notes with AI (retries once ONLY on invalid model output with error feedback,
+ * never on timeout/network/HTTP error)
  */
 export async function organizeWithAI(
   notes: OrganizeRequest["notes"],
@@ -335,20 +505,17 @@ export async function organizeWithAI(
 
   // Call LLM (retry once only when model output is empty or invalid JSON/schema)
   let lastError = "AI returned an invalid response. Please try again.";
+  let retryFeedback: string | undefined;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const rawResponse = await callLLM(notes);
-      if (!rawResponse) {
-        lastError = "AI returned an empty response. Please try again.";
-        continue;
+      const rawResponse = await callLLM(notes, { retryError: retryFeedback });
+      const diagnosed = diagnoseAndCleanResponse(rawResponse || "", validNoteIds);
+      if (diagnosed.ok) {
+        return { success: true, data: diagnosed.data };
       }
 
-      const validated = validateAndCleanResponse(rawResponse, validNoteIds);
-      if (validated) {
-        return { success: true, data: validated };
-      }
-
+      retryFeedback = diagnosed.reason;
       lastError = "AI returned an invalid response. Please try again.";
     } catch (error) {
       if (

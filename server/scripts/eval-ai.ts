@@ -11,7 +11,11 @@ import { performance } from "node:perf_hooks";
 import "dotenv/config";
 import {
   callLLM,
-  validateAndCleanResponse,
+  diagnoseAndCleanResponse,
+  LLMNetworkError,
+  LLMTimeoutError,
+  LLMUpstreamStatusError,
+  type FailureBucket,
   type OrganizeRequest,
 } from "../src/ai.js";
 
@@ -467,7 +471,7 @@ function percentile(sorted: number[], p: number): number {
 function appendResults(lines: string[]): void {
   const resultsPath = path.resolve(process.cwd(), "..", "docs", "RESULTS.md");
   const dateStr = new Date().toISOString().slice(0, 10);
-  const heading = `## AI Evaluation (${dateStr})`;
+  const heading = `## AI Evaluation - Post-Fix & Failure Buckets (${dateStr})`;
   const cpu = os.cpus()[0]?.model?.trim() || "Unknown CPU";
 
   const section = [
@@ -492,12 +496,40 @@ function appendResults(lines: string[]): void {
   fs.writeFileSync(resultsPath, `${existing}${separator}${section}\n`, "utf8");
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface FailureRecord {
+  boardIndex: number;
+  boardName: string;
+  noteCount: number;
+  bucket: FailureBucket;
+  reason: string;
+  zodPath?: string;
+  upstreamStatus?: number;
+  replyPreview: string;
+}
+
+const ALL_BUCKETS: FailureBucket[] = [
+  "timeout",
+  "upstream_error_status",
+  "network_error",
+  "empty_response",
+  "no_json_found",
+  "json_parse_error",
+  "schema_error",
+  "empty_columns",
+];
+
 async function main(): Promise<void> {
   const boards = buildSampleBoards();
   const baseUrl = process.env.LLM_BASE_URL || "http://localhost:31415/v1";
-  const model = process.env.LLM_MODEL || "auto:smart";
+  const model = process.env.EVAL_MODEL || process.env.LLM_MODEL || "auto:smart";
   const isLocalhost =
     baseUrl.includes("localhost") || baseUrl.includes("127.0.0.1");
+  const INTER_BOARD_DELAY_MS = 3_000;
+  const RATE_LIMIT_BACKOFF_MS = 5_000;
 
   console.log("=== Weave AI Evaluation (20 deterministic boards) ===");
   console.log(`Endpoint: ${baseUrl} | Model: ${model}`);
@@ -506,6 +538,9 @@ async function main(): Promise<void> {
   let afterRetryValid = 0;
   let failed = 0;
   const latenciesMs: number[] = [];
+  const bucketCounts = new Map<FailureBucket, number>();
+  ALL_BUCKETS.forEach((b) => bucketCounts.set(b, 0));
+  const failureRecords: FailureRecord[] = [];
 
   for (let i = 0; i < boards.length; i++) {
     const board = boards[i];
@@ -514,24 +549,50 @@ async function main(): Promise<void> {
 
     let status: "first-try" | "after-retry" | "failed" = "failed";
     let detail = "";
+    let lastBucket: FailureBucket = "empty_response";
+    let lastZodPath: string | undefined;
+    let lastUpstreamStatus: number | undefined;
+    let lastRawReply = "";
+    let retryFeedback: string | undefined;
+    let rateLimitRetried = false;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const raw = await callLLM(board.notes);
-        if (raw) {
-          const cleaned = validateAndCleanResponse(raw, validIds);
-          if (cleaned) {
-            status = attempt === 0 ? "first-try" : "after-retry";
-            detail = `${cleaned.columns.length} cols`;
-            break;
-          }
-          detail = "invalid schema/JSON";
-        } else {
-          detail = "empty response";
+        const raw = await callLLM(board.notes, {
+          model,
+          retryError: retryFeedback,
+        });
+        lastRawReply = raw || "";
+        const diagnosed = diagnoseAndCleanResponse(lastRawReply, validIds);
+        if (diagnosed.ok) {
+          status = attempt === 0 ? "first-try" : "after-retry";
+          detail = `${diagnosed.data.columns.length} cols`;
+          break;
         }
+        lastBucket = diagnosed.bucket;
+        lastZodPath = diagnosed.zodPath;
+        detail = diagnosed.reason;
+        retryFeedback = diagnosed.reason;
       } catch (err) {
+        if (err instanceof LLMUpstreamStatusError && err.upstreamStatus === 429 && !rateLimitRetried) {
+          rateLimitRetried = true;
+          console.log(`  [429 rate-limit] backing off ${RATE_LIMIT_BACKOFF_MS} ms and retrying board ${i + 1}...`);
+          await sleep(RATE_LIMIT_BACKOFF_MS);
+          attempt--; // retry the same attempt after 429 backoff
+          continue;
+        }
+
+        if (err instanceof LLMTimeoutError) {
+          lastBucket = "timeout";
+        } else if (err instanceof LLMUpstreamStatusError) {
+          lastBucket = "upstream_error_status";
+          lastUpstreamStatus = err.upstreamStatus;
+        } else if (err instanceof LLMNetworkError) {
+          lastBucket = "network_error";
+        } else {
+          lastBucket = "network_error";
+        }
         detail = err instanceof Error ? err.message : "unknown error";
-        // Never retry after timeout, network error, or upstream HTTP error
         break;
       }
     }
@@ -539,13 +600,32 @@ async function main(): Promise<void> {
     const elapsed = performance.now() - t0;
     latenciesMs.push(elapsed);
 
-    if (status === "first-try") firstTryValid++;
-    else if (status === "after-retry") afterRetryValid++;
-    else failed++;
+    if (status === "first-try") {
+      firstTryValid++;
+    } else if (status === "after-retry") {
+      afterRetryValid++;
+    } else {
+      failed++;
+      bucketCounts.set(lastBucket, (bucketCounts.get(lastBucket) ?? 0) + 1);
+      failureRecords.push({
+        boardIndex: i + 1,
+        boardName: board.name,
+        noteCount: board.notes.length,
+        bucket: lastBucket,
+        reason: detail,
+        ...(lastZodPath ? { zodPath: lastZodPath } : {}),
+        ...(lastUpstreamStatus !== undefined ? { upstreamStatus: lastUpstreamStatus } : {}),
+        replyPreview: lastRawReply.slice(0, 500),
+      });
+    }
 
     console.log(
-      `[${String(i + 1).padStart(2, "0")}/20] ${board.name} (${board.notes.length} notes): ${status.toUpperCase()} in ${elapsed.toFixed(0)} ms (${detail})`,
+      `[${String(i + 1).padStart(2, "0")}/20] ${board.name} (${board.notes.length} notes): ${status.toUpperCase()} in ${elapsed.toFixed(0)} ms (${status === "failed" ? `${lastBucket}: ${detail}` : detail})`,
     );
+
+    if (i < boards.length - 1) {
+      await sleep(INTER_BOARD_DELAY_MS);
+    }
   }
 
   const total = boards.length;
@@ -571,6 +651,35 @@ async function main(): Promise<void> {
   console.log(`Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`);
   console.log(`Latency: p50 = ${p50.toFixed(0)} ms | p95 = ${p95.toFixed(0)} ms`);
 
+  console.log("\n=== Failure Buckets ===");
+  console.log("Bucket                  | Count | % of boards");
+  console.log("------------------------+-------+------------");
+  for (const bucket of ALL_BUCKETS) {
+    const count = bucketCounts.get(bucket) ?? 0;
+    const pct = ((count / total) * 100).toFixed(1);
+    console.log(`${bucket.padEnd(23)} | ${String(count).padStart(5)} | ${pct.padStart(9)}%`);
+  }
+
+  const failuresPath = path.resolve(process.cwd(), "eval-failures.json");
+  fs.writeFileSync(
+    failuresPath,
+    JSON.stringify(
+      {
+        timestamp: new Date().toISOString(),
+        model,
+        endpoint: baseUrl,
+        totalBoards: total,
+        failedBoards: failed,
+        buckets: Object.fromEntries(bucketCounts),
+        failures: failureRecords,
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+  console.log(`\nSaved ${failureRecords.length} failure records to ${failuresPath}`);
+
   if (failed === total) {
     console.error(
       "\nAll 20 boards failed (LLM endpoint unreachable or errored); skipping docs/RESULTS.md update.",
@@ -578,10 +687,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const nonZeroBuckets = ALL_BUCKETS
+    .map((b) => `${b}=${bucketCounts.get(b) ?? 0}`)
+    .filter((entry) => !entry.endsWith("=0"))
+    .join(", ");
+
   appendResults([
-    `- Method: 20 deterministic sample boards (8–25 sticky notes each) calling \`${model}\` at \`${baseUrl}\` (${isLocalhost ? "localhost proxy/gateway" : "remote API"}); latency measured from localhost client`,
+    `- Method: 20 deterministic sample boards (8–25 sticky notes each, 3s inter-board delay, 429 backoff retry) calling \`${model}\` at \`${baseUrl}\` (${isLocalhost ? "localhost proxy/gateway" : "remote API"}); latency measured from localhost client`,
     `- Valid 1st try: ${firstTryValid}/${total} (${validFirstTryPct.toFixed(1)}%) | Valid after retry: ${afterRetryValid}/${total} (${validAfterRetryPct.toFixed(1)}%) | Total valid: ${totalValidPct.toFixed(1)}% | Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`,
     `- Latency: p50 = ${p50.toFixed(0)} ms | p95 = ${p95.toFixed(0)} ms`,
+    `- Failure buckets: ${nonZeroBuckets || "none (0 failures)"}`,
   ]);
 }
 

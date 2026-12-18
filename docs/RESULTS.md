@@ -27,3 +27,10 @@
 - Method: 20 deterministic sample boards (8–25 sticky notes each) calling `auto:fast` at `http://127.0.0.1:31415/v1` (localhost proxy/gateway); latency measured from localhost client
 - Valid 1st try: 8/20 (40.0%) | Valid after retry: 2/20 (10.0%) | Total valid: 50.0% | Failed: 10/20 (50.0%)
 - Latency: p50 = 42568 ms | p95 = 70997 ms
+
+## AI Evaluation - Post-Fix & Failure Buckets (2026-12-18)
+- Machine: AMD Ryzen 3 5300U with Radeon Graphics | Node v24.12.0
+- Method: 20 deterministic sample boards (8–25 sticky notes each, 3s inter-board delay, 429 backoff retry) calling `auto:fast` at `http://127.0.0.1:31415/v1` (localhost proxy/gateway); latency measured from localhost client
+- Valid 1st try: 10/20 (50.0%) | Valid after retry: 2/20 (10.0%) | Total valid: 60.0% | Failed: 8/20 (40.0%)
+- Latency: p50 = 24963 ms | p95 = 76034 ms
+- Failure buckets: timeout=5, no_json_found=1, json_parse_error=1, empty_columns=1

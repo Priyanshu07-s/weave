@@ -13,14 +13,17 @@ global.fetch = mockFetch;
 // Now import the module - fetch will be mocked
 import {
   extractFirstJsonObject,
+  extractFirstJsonValue,
   stripThinkBlocks,
   validateAndCleanResponse,
+  diagnoseAndCleanResponse,
   OrganizeRequestSchema,
   ColumnSchema,
   OrganizeResponseSchema,
   rateLimitMap,
   organizeWithAI,
   getLlmTimeoutMs,
+  isJsonModeEnabled,
   callLLM,
   type OrganizeRequest,
   type OrganizeResponse,
@@ -102,7 +105,10 @@ describe('AI Organize Feature', () => {
       }
     });
 
-    it('should send max_tokens 1500 and JSON-only instructions', async () => {
+    it('should send max_tokens 1500, temperature 0, JSON-serialized notes, and tightened prompt', async () => {
+      const originalJsonMode = process.env.LLM_JSON_MODE;
+      delete process.env.LLM_JSON_MODE;
+
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -111,16 +117,68 @@ describe('AI Organize Feature', () => {
       });
 
       await callLLM([
-        { id: '1', type: 'sticky', text: 'Alpha', x: 0, y: 0 },
-        { id: '2', type: 'sticky', text: 'Beta', x: 10, y: 10 },
+        { id: '1', type: 'sticky', text: 'Alpha', x: 12, y: 34 },
+        { id: '2', type: 'sticky', text: 'Beta', x: 56, y: 78 },
       ]);
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
       const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
       expect(body.max_tokens).toBe(1500);
+      expect(body.temperature).toBe(0);
+      expect(body.response_format).toBeUndefined();
       expect(body.messages[0].content).toContain('ONLY');
-      expect(body.messages[1].content).toContain('Output ONLY');
-      expect(body.messages[1].content).toContain('"Alpha"');
+      expect(body.messages[1].content).toContain('2-5');
+      expect(body.messages[1].content).toContain('max 40 characters');
+      expect(body.messages[1].content).toContain('Example output shape');
+      expect(body.messages[1].content).toContain(JSON.stringify({ id: '1', text: 'Alpha', x: 12, y: 34 }));
+      expect(body.messages[1].content).toContain(JSON.stringify({ id: '2', text: 'Beta', x: 56, y: 78 }));
+      expect(body.messages[1].content).not.toContain('[object Object]');
+
+      if (originalJsonMode === undefined) {
+        delete process.env.LLM_JSON_MODE;
+      } else {
+        process.env.LLM_JSON_MODE = originalJsonMode;
+      }
+    });
+
+    it('should include response_format json_object ONLY when LLM_JSON_MODE=true', async () => {
+      const originalJsonMode = process.env.LLM_JSON_MODE;
+
+      process.env.LLM_JSON_MODE = 'false';
+      expect(isJsonModeEnabled()).toBe(false);
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: '{"columns": [{"title": "A", "noteIds": ["1"]}]}' } }],
+        }),
+      });
+      await callLLM([
+        { id: '1', type: 'sticky', text: 'Alpha', x: 0, y: 0 },
+        { id: '2', type: 'sticky', text: 'Beta', x: 10, y: 10 },
+      ]);
+      const bodyFalse = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+      expect(bodyFalse.response_format).toBeUndefined();
+
+      process.env.LLM_JSON_MODE = 'true';
+      expect(isJsonModeEnabled()).toBe(true);
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: '{"columns": [{"title": "A", "noteIds": ["1"]}]}' } }],
+        }),
+      });
+      await callLLM([
+        { id: '1', type: 'sticky', text: 'Alpha', x: 0, y: 0 },
+        { id: '2', type: 'sticky', text: 'Beta', x: 10, y: 10 },
+      ]);
+      const bodyTrue = JSON.parse(mockFetch.mock.calls[1][1].body as string);
+      expect(bodyTrue.response_format).toEqual({ type: 'json_object' });
+
+      if (originalJsonMode === undefined) {
+        delete process.env.LLM_JSON_MODE;
+      } else {
+        process.env.LLM_JSON_MODE = originalJsonMode;
+      }
     });
   });
 
@@ -200,6 +258,96 @@ describe('AI Organize Feature', () => {
 
       expect(result).not.toBeNull();
       expect(result!.columns[0].noteIds).toEqual(['note-1', 'note-2']);
+    });
+
+    it('should coerce numeric noteIds to strings', () => {
+      const numericIds = new Set(['1', '2', '3']);
+      const rawResponse = '{"columns": [{"title": "Numeric", "noteIds": [1, 2]}]}';
+      const result = validateAndCleanResponse(rawResponse, numericIds);
+
+      expect(result).not.toBeNull();
+      expect(result!.columns[0].noteIds).toEqual(['1', '2']);
+      expect(result!.columns[1]).toEqual({ title: 'Unsorted', noteIds: ['3'] });
+    });
+
+    it('should truncate column titles exceeding 100 characters', () => {
+      const longTitle = 'X'.repeat(140);
+      const rawResponse = JSON.stringify({
+        columns: [{ title: longTitle, noteIds: ['note-1', 'note-2', 'note-3', 'note-4'] }],
+      });
+      const result = validateAndCleanResponse(rawResponse, validNoteIds);
+
+      expect(result).not.toBeNull();
+      expect(result!.columns[0].title).toHaveLength(100);
+      expect(result!.columns[0].title).toBe('X'.repeat(100));
+    });
+
+    it('should drop empty columns and ignore extra keys', () => {
+      const rawResponse = JSON.stringify({
+        reasoning: 'extra top-level key',
+        columns: [
+          { title: 'Empty Col', noteIds: [], extra: 1 },
+          { title: 'Real Col', noteIds: ['note-1', 'note-2'], extraColKey: true },
+        ],
+      });
+      const result = validateAndCleanResponse(rawResponse, validNoteIds);
+
+      expect(result).not.toBeNull();
+      expect(result!.columns).toEqual([
+        { title: 'Real Col', noteIds: ['note-1', 'note-2'] },
+        { title: 'Unsorted', noteIds: ['note-3', 'note-4'] },
+      ]);
+    });
+
+    it('should normalize {"data": {...}} wrapper', () => {
+      const rawResponse = JSON.stringify({
+        data: {
+          columns: [
+            { title: 'Wrapped', noteIds: ['note-1', 'note-2'] },
+          ],
+        },
+      });
+      const result = validateAndCleanResponse(rawResponse, validNoteIds);
+
+      expect(result).not.toBeNull();
+      expect(result!.columns[0]).toEqual({ title: 'Wrapped', noteIds: ['note-1', 'note-2'] });
+      expect(result!.columns[1]).toEqual({ title: 'Unsorted', noteIds: ['note-3', 'note-4'] });
+    });
+
+    it('should normalize top-level array of columns', () => {
+      const rawResponse = JSON.stringify([
+        { title: 'First', noteIds: ['note-1', 'note-2'] },
+        { title: 'Second', noteIds: ['note-3', 'note-4'] },
+      ]);
+      expect(extractFirstJsonValue(rawResponse)).toBe(rawResponse);
+
+      const result = validateAndCleanResponse(rawResponse, validNoteIds);
+      expect(result).not.toBeNull();
+      expect(result!.columns).toEqual([
+        { title: 'First', noteIds: ['note-1', 'note-2'] },
+        { title: 'Second', noteIds: ['note-3', 'note-4'] },
+      ]);
+    });
+
+    it('should diagnose failure buckets and zodPath accurately', () => {
+      const noJson = diagnoseAndCleanResponse('no braces here', validNoteIds);
+      expect(noJson.ok).toBe(false);
+      if (!noJson.ok) expect(noJson.bucket).toBe('no_json_found');
+
+      const badJson = diagnoseAndCleanResponse('{"columns": [}', validNoteIds);
+      expect(badJson.ok).toBe(false);
+      if (!badJson.ok) expect(badJson.bucket).toBe('json_parse_error');
+
+      const emptyCols = diagnoseAndCleanResponse('{"columns": []}', validNoteIds);
+      expect(emptyCols.ok).toBe(false);
+      if (!emptyCols.ok) expect(emptyCols.bucket).toBe('empty_columns');
+
+      const schemaErr = diagnoseAndCleanResponse('{"columns": [{"title": "", "noteIds": ["note-1"]}]}', validNoteIds);
+      expect(schemaErr.ok).toBe(false);
+      if (!schemaErr.ok) {
+        expect(schemaErr.bucket).toBe('schema_error');
+        expect(schemaErr.zodPath).toBe('columns.0.title');
+      }
     });
   });
 
@@ -332,6 +480,8 @@ describe('AI Organize Feature', () => {
       expect(result.success).toBe(true);
       expect(result.success && result.data.columns[0].title).toBe('Column 1');
       expect(mockFetch).toHaveBeenCalledTimes(2);
+      const retryBody = JSON.parse(mockFetch.mock.calls[1][1].body as string);
+      expect(retryBody.messages[1].content).toContain('previous response was invalid');
     });
 
     it('should fail with 502 after two invalid output attempts', async () => {
