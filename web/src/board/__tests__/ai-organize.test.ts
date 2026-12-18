@@ -369,6 +369,54 @@ describe('AI Organize Feature', () => {
       expect(body.notes[0]).not.toHaveProperty('w');
       expect(body.notes[0]).not.toHaveProperty('h');
     });
+
+    it('should exclude text objects and AI titles from request body', async () => {
+      const { board, noteIds } = createTestBoard('ai-test-filter-text', 2);
+      board.addObject({
+        type: 'text',
+        x: 50,
+        y: 20,
+        w: 200,
+        h: 40,
+        color: '#1F9A83',
+        zIndex: 10,
+        createdBy: 'test-user',
+        aiGenerated: true,
+        text: 'AI Column Title',
+        fontSize: 18,
+        fontFamily: 'system-ui',
+      });
+      board.addObject({
+        type: 'text',
+        x: 50,
+        y: 400,
+        w: 200,
+        h: 40,
+        color: '#1F9A83',
+        zIndex: 11,
+        createdBy: 'test-user',
+        text: 'User Text Label',
+        fontSize: 16,
+        fontFamily: 'system-ui',
+      });
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: { columns: [] },
+        }),
+      });
+
+      await organizeNotesWithAI(board.getAllObjects() as unknown as StickyNote[]);
+
+      const callArgs = mockFetch.mock.calls[0];
+      const body = JSON.parse(callArgs[1].body);
+      expect(body.notes).toHaveLength(2);
+      expect(body.notes.map((n: { id: string }) => n.id)).toEqual(noteIds);
+      expect(body.notes.every((n: { type: string }) => n.type === 'sticky')).toBe(true);
+    });
   });
 
   describe('Y.Doc Isolation', () => {

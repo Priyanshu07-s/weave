@@ -144,9 +144,14 @@ class Board {
     const handler = () => {
       callback(this.getAllObjects());
     };
-    this.objectsMap.observe(handler);
+    this.objectsMap.observeDeep(handler);
     callback(this.getAllObjects()); // Initial call
-    return () => this.objectsMap.unobserve(handler);
+    return () => this.objectsMap.unobserveDeep(handler);
+  }
+
+  // Finalize current undo capture group so discrete actions (e.g. AI Accept) stay separate
+  stopCapturing(): void {
+    this.undoManager.stopCapturing();
   }
 
   // Expose undo/redo methods

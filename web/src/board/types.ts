@@ -16,6 +16,7 @@ export interface BaseBoardObject {
   zIndex: number;
   createdBy: string; // user ID
   createdAt: number; // timestamp
+  aiGenerated?: boolean;
 }
 
 // Input type for creating objects (without id and createdAt)

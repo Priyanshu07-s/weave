@@ -3,7 +3,9 @@
  * Keeps timeout, slow-wait notification, and error formatting in one shared place.
  */
 
+import * as Y from 'yjs';
 import type { AIColumn } from './AIOrganizePreview';
+import type { OrganizeLayoutResult } from './organizeLayout';
 import type { StickyNote } from './types';
 
 export const AI_REQUEST_TIMEOUT_MS = 90_000;
@@ -43,6 +45,8 @@ export async function organizeNotesWithAI(
     ? setTimeout(() => options.onSlowWait?.(), slowThresholdMs)
     : null;
 
+  const onlyStickyNotes = stickyNotes.filter((n) => n.type === 'sticky');
+
   try {
     console.log('[AI Organize] POST', url);
 
@@ -52,7 +56,7 @@ export async function organizeNotesWithAI(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        notes: stickyNotes.map((n) => ({
+        notes: onlyStickyNotes.map((n) => ({
           id: n.id,
           type: n.type,
           text: n.text,
@@ -104,4 +108,67 @@ export async function organizeNotesWithAI(
       clearTimeout(slowTimerId);
     }
   }
+}
+
+export interface OrganizeBoardLike {
+  transactLocal: (fn: () => void) => void;
+  getObjectsMap: () => Y.Map<Y.Map<any>>;
+  stopCapturing?: () => void;
+}
+
+/**
+ * Apply an AI organize layout in a single local Yjs transaction:
+ * removes any prior aiGenerated objects, moves sticky notes, and inserts new column titles.
+ */
+export function applyOrganizeLayout(
+  board: OrganizeBoardLike,
+  layout: OrganizeLayoutResult
+): void {
+  if (layout.columns.length === 0) return;
+
+  board.stopCapturing?.();
+
+  board.transactLocal(() => {
+    const objectsMap = board.getObjectsMap();
+
+    // Remove previous AI-generated titles so re-running Organize replaces them cleanly
+    const previousAiIds: string[] = [];
+    objectsMap.forEach((objMap, id) => {
+      if (objMap.get('aiGenerated') === true) {
+        previousAiIds.push(id);
+      }
+    });
+    previousAiIds.forEach((id) => objectsMap.delete(id));
+
+    const now = Date.now();
+    layout.columns.forEach((col, colIndex) => {
+      const titleId = `title-${now}-${colIndex}-${Math.random().toString(36).slice(2, 9)}`;
+      const titleObjMap = new Y.Map<any>();
+      titleObjMap.set('id', titleId);
+      titleObjMap.set('type', 'text');
+      titleObjMap.set('x', col.titleBox.x);
+      titleObjMap.set('y', col.titleBox.y);
+      titleObjMap.set('w', col.titleBox.w);
+      titleObjMap.set('h', col.titleBox.h);
+      titleObjMap.set('color', '#1F9A83');
+      titleObjMap.set('zIndex', now + colIndex * 1000);
+      titleObjMap.set('createdBy', 'local-user');
+      titleObjMap.set('createdAt', now);
+      titleObjMap.set('aiGenerated', true);
+      titleObjMap.set('text', col.title);
+      titleObjMap.set('fontSize', 18);
+      titleObjMap.set('fontFamily', 'system-ui, -apple-system, sans-serif');
+      objectsMap.set(titleId, titleObjMap);
+
+      col.notes.forEach((note) => {
+        const objMap = objectsMap.get(note.id);
+        if (objMap) {
+          objMap.set('x', note.x);
+          objMap.set('y', note.y);
+        }
+      });
+    });
+  });
+
+  board.stopCapturing?.();
 }

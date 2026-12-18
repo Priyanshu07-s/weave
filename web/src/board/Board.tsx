@@ -7,7 +7,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { nanoid } from 'nanoid';
-import * as Y from 'yjs';
 import { Canvas, createCoordinateUtils, type Point } from '../canvas';
 import { Toolbar, type Tool, OrganizeAIButton } from '../toolbar';
 import { StickyNoteComponent } from '../objects/StickyNote';
@@ -24,8 +23,9 @@ import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOffline
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
-import { AIOrganizePreview, type AIColumn } from './AIOrganizePreview';
-import { AI_SLOW_NOTICE_TEXT, organizeNotesWithAI } from './aiClient';
+import { AIOrganizeActionBar, AIOrganizePreview } from './AIOrganizePreview';
+import { AI_SLOW_NOTICE_TEXT, applyOrganizeLayout, organizeNotesWithAI } from './aiClient';
+import { computeFitTransform, computeOrganizeLayout, type OrganizeLayoutResult } from './organizeLayout';
 import type { StickyNote } from './types';
 
 export function Board() {
@@ -49,6 +49,7 @@ export function Board() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedColor, setSelectedColor] = useState<string>('#1F9A83');
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
+  const [viewport, setViewport] = useState({ width: 1200, height: 800 });
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
   const [showNameModal, setShowNameModal] = useState(false);
   const [localName, setLocalName] = useState<string>(() => getOrPromptDisplayName());
@@ -60,7 +61,7 @@ export function Board() {
   }>>([]);
 
   // AI Organize state
-  const [aiPreviewColumns, setAiPreviewColumns] = useState<AIColumn[] | null>(null);
+  const [aiPreviewLayout, setAiPreviewLayout] = useState<OrganizeLayoutResult | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiStatusMessage, setAiStatusMessage] = useState<string | null>(null);
@@ -439,86 +440,38 @@ export function Board() {
     setAiLoading(true);
     setAiError(null);
     setAiStatusMessage(null);
-    setAiPreviewColumns(null);
+    setAiPreviewLayout(null);
 
     try {
       const columns = await organizeNotesWithAI(stickyNotes, {
         onSlowWait: () => setAiStatusMessage(AI_SLOW_NOTICE_TEXT),
       });
-      setAiPreviewColumns(columns);
+      const layout = computeOrganizeLayout(stickyNotes, columns);
+      setAiPreviewLayout(layout);
+      if (layout.columns.length > 0) {
+        setTransform(computeFitTransform(layout.bounds, viewport));
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       setAiError(msg);
-      setAiPreviewColumns(null);
+      setAiPreviewLayout(null);
     } finally {
       setAiStatusMessage(null);
       setAiLoading(false);
     }
-  }, [stickyNotes]);
+  }, [stickyNotes, viewport]);
 
   // Accept AI preview - apply changes in single transaction
   const handleAcceptAIPreview = useCallback(() => {
-    if (!aiPreviewColumns) return;
+    if (!aiPreviewLayout) return;
 
-    const noteMap = new Map(stickyNotes.map(n => [n.id, n]));
-
-    board.transactLocal(() => {
-      let currentX = 0;
-      const COLUMN_GAP = 40;
-      const COLUMN_PADDING = 20;
-      const TITLE_HEIGHT = 40;
-      const NOTE_GAP = 20;
-      const MAX_NOTE_WIDTH = 220;
-      const NOTE_HEIGHT = 140;
-
-      const objectsMap = board.getObjectsMap();
-
-      aiPreviewColumns.forEach((col, colIndex) => {
-        const validNoteIds = col.noteIds.filter(id => noteMap.has(id));
-        const columnWidth = Math.max(280, MAX_NOTE_WIDTH + COLUMN_PADDING * 2);
-
-        // Add column title text object
-        const titleId = `title-${Date.now()}-${colIndex}-${Math.random().toString(36).slice(2, 9)}`;
-        const titleObjMap = new Y.Map();
-        titleObjMap.set('id', titleId);
-        titleObjMap.set('type', 'text');
-        titleObjMap.set('x', currentX + COLUMN_PADDING);
-        titleObjMap.set('y', COLUMN_PADDING);
-        titleObjMap.set('w', columnWidth - COLUMN_PADDING * 2);
-        titleObjMap.set('h', TITLE_HEIGHT);
-        titleObjMap.set('color', '#1F9A83');
-        titleObjMap.set('zIndex', Date.now() + colIndex * 1000);
-        titleObjMap.set('createdBy', 'local-user');
-        titleObjMap.set('createdAt', Date.now());
-        titleObjMap.set('text', col.title);
-        titleObjMap.set('fontSize', 18);
-        titleObjMap.set('fontFamily', 'system-ui, -apple-system, sans-serif');
-        objectsMap.set(titleId, titleObjMap);
-
-        // Move notes into column
-        validNoteIds.forEach((noteId, noteIndex) => {
-          const note = noteMap.get(noteId);
-          if (note) {
-            const objMap = objectsMap.get(noteId);
-            if (objMap) {
-              objMap.set('x', currentX + COLUMN_PADDING);
-              objMap.set('y', COLUMN_PADDING + TITLE_HEIGHT + NOTE_GAP + noteIndex * (NOTE_HEIGHT + NOTE_GAP));
-              objMap.set('w', MAX_NOTE_WIDTH);
-              objMap.set('h', NOTE_HEIGHT);
-            }
-          }
-        });
-
-        currentX += columnWidth + COLUMN_GAP;
-      });
-    });
-
-    setAiPreviewColumns(null);
-  }, [aiPreviewColumns, stickyNotes, board]);
+    applyOrganizeLayout(board, aiPreviewLayout);
+    setAiPreviewLayout(null);
+  }, [aiPreviewLayout, board]);
 
   // Discard AI preview
   const handleDiscardAIPreview = useCallback(() => {
-    setAiPreviewColumns(null);
+    setAiPreviewLayout(null);
   }, []);
 
   // Handle keyboard shortcuts
@@ -533,8 +486,12 @@ export function Board() {
         return;
       }
 
-      // Escape - clear selection
+      // Escape - discard AI preview if active, otherwise clear selection
       if (e.key === 'Escape') {
+        if (aiPreviewLayout) {
+          handleDiscardAIPreview();
+          return;
+        }
         setSelectedId(null);
         updateSelection([]);
         return;
@@ -617,7 +574,7 @@ export function Board() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedId, objects, canUndo, canRedo, undo, redo, board]);
+  }, [selectedId, objects, canUndo, canRedo, undo, redo, board, aiPreviewLayout, handleDiscardAIPreview]);
 
   // Deterministic render order: sort by zIndex then id (tiebreaker)
   const sortedObjects = useMemo(
@@ -736,7 +693,9 @@ export function Board() {
       </Toolbar>
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>
         <Canvas
+          transform={transform}
           onTransformChange={setTransform}
+          onViewportChange={setViewport}
           onClick={handleCanvasClick}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
@@ -828,17 +787,21 @@ export function Board() {
             />
           ))}
 
-          {/* AI Organize Preview (ghost layer) */}
-          {aiPreviewColumns && (
+          {/* AI Organize Preview (ghost layer in canvas coordinates) */}
+          {aiPreviewLayout && (
             <AIOrganizePreview
-              columns={aiPreviewColumns}
+              layout={aiPreviewLayout}
               stickyNotes={stickyNotes}
-              transform={transform}
-              onAccept={handleAcceptAIPreview}
               onDiscard={handleDiscardAIPreview}
             />
           )}
         </Canvas>
+        {aiPreviewLayout && (
+          <AIOrganizeActionBar
+            onAccept={handleAcceptAIPreview}
+            onDiscard={handleDiscardAIPreview}
+          />
+        )}
       </div>
       <div className="board-status" style={{ padding: '8px 16px', fontSize: '12px', color: '#666', borderTop: '1px solid #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>

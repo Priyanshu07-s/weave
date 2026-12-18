@@ -34,6 +34,10 @@ DONE:
   - Server (`server/src/ai.ts`, `server/src/index.ts`, `server/.env.example`): configurable `LLM_TIMEOUT_MS` (default 60000), `max_tokens: 1500`, JSON-only prompt + `<think>...</think>` stripping, retry once only on invalid model output (never on timeout/network/HTTP error), proper HTTP status codes (`504` timeout, `502` upstream HTTP error with status / network / invalid output, `429` rate limit, `400` invalid requests)
   - Web (`web/src/board/aiClient.ts`, `Board.tsx`, `Toolbar.tsx`): 90s AbortController timeout and `"AI is taking longer than usual..."` notice after 15s while waiting
   - Tests with mocked fetch: `server/src/__tests__/ai.test.ts` (36/36 pass; `persistence.test.ts` & `startup.test.ts` blocked by sandbox `EPERM` on `mongodb-memory-server`) and `web/src/board/__tests__/ai-organize.test.ts` (23/23 pass, 83/83 total web tests pass)
+- AI layout, preview & remote sync fix:
+  - Pure layout + fit-to-view (`web/src/board/organizeLayout.ts`): real note `w/h`, anchor to notes' bounding box top-left, column width = widest note + padding, titles above columns, `computeFitTransform` clamped to `[25%, 100%]`
+  - Preview (`web/src/board/AIOrganizePreview.tsx`, `Canvas.tsx`, `Board.tsx`): renders in canvas coordinates under the Canvas transform, auto-fits viewport on preview, screen-fixed `AIOrganizeActionBar` overlay, `Escape` discards preview
+  - Replace & remote sync (`web/src/board/aiClient.ts`, `doc.ts`, `types.ts`): AI titles marked `aiGenerated: true`, only `type === 'sticky'` sent to LLM, Accept deletes prior `aiGenerated` objects + moves notes + adds new titles in one `transactLocal`, `observeDeep` in `Board.subscribe` updates local & remote clients immediately
 
 IN PROGRESS / NEXT (in this order):
 1. Real tests with recorded numbers (see Testing section)

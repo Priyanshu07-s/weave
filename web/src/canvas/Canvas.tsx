@@ -22,19 +22,24 @@ const GRID_SIZE = 50;
 
 export function Canvas({
   children,
+  transform: controlledTransform,
   onTransformChange,
+  onViewportChange,
   onClick,
   onMouseMove,
   onMouseLeave,
 }: {
   children: React.ReactNode;
+  transform?: Transform;
   onTransformChange?: (transform: Transform) => void;
+  onViewportChange?: (viewport: { width: number; height: number }) => void;
   onClick?: (e: React.MouseEvent<SVGSVGElement>) => void;
   onMouseMove?: (e: React.MouseEvent<SVGSVGElement>) => void;
   onMouseLeave?: (e: React.MouseEvent<SVGSVGElement>) => void;
 }) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const [transform, setTransform] = useState<Transform>({ x: 0, y: 0, scale: 1 });
+  const [internalTransform, setInternalTransform] = useState<Transform>({ x: 0, y: 0, scale: 1 });
+  const transform = controlledTransform ?? internalTransform;
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const isPanning = useRef(false);
   const panStart = useRef<Point>({ x: 0, y: 0 });
@@ -45,21 +50,27 @@ export function Canvas({
     const updateSize = () => {
       if (svgRef.current) {
         const rect = svgRef.current.getBoundingClientRect();
-        setViewport({ width: rect.width, height: rect.height });
+        if (rect.width > 0 && rect.height > 0) {
+          const nextViewport = { width: rect.width, height: rect.height };
+          setViewport(nextViewport);
+          onViewportChange?.(nextViewport);
+        }
       }
     };
     updateSize();
     window.addEventListener('resize', updateSize);
     return () => window.removeEventListener('resize', updateSize);
-  }, []);
+  }, [onViewportChange]);
 
   // Apply transform to SVG group
   const applyTransform = useCallback((newTransform: Transform) => {
     const clampedScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, newTransform.scale));
     const newT = { ...newTransform, scale: clampedScale };
-    setTransform(newT);
+    if (!controlledTransform) {
+      setInternalTransform(newT);
+    }
     onTransformChange?.(newT);
-  }, [onTransformChange]);
+  }, [controlledTransform, onTransformChange]);
 
   // Pan handlers
   const handlePointerDown = useCallback(
