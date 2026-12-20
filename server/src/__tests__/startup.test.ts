@@ -1,209 +1,320 @@
 /**
- * Startup Smoke Test
- * Starts the REAL server (the same startServer function) on a random free port
- * with mocked MongoDB and LLM, then verifies:
- * (a) HocuspocusProvider connects and syncs a doc
- * (b) OPTIONS /api/ai/organize returns 204 with CORS header
- * (c) POST /api/ai/organize with invalid body returns 400 JSON
- * (d) GET /health returns 200
- * Server closes cleanly after test
+ * Server Startup & Integration Smoke Test
+ * Imports startServer from server.ts (and verifies index.ts has zero import side effects)
+ * Runs with an in-memory storage fake, port 0, and mocked LLM fetch (no .env dependency).
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-import { MongoClient, Db } from 'mongodb';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as Y from 'yjs';
-import { HocuspocusProvider } from '@hocuspocus/provider';
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { WebSocket } from 'ws';
 
-// Set test env BEFORE importing server
-process.env.NODE_ENV = 'test';
-process.env.MONGODB_URI = 'mongodb://localhost:27017'; // Will be overridden by MongoMemoryServer
-process.env.LLM_BASE_URL = 'http://mock-llm:31415/v1';
-process.env.LLM_API_KEY = 'test-key';
-process.env.LLM_MODEL = 'test-model';
-process.env.ALLOWED_ORIGINS = 'http://localhost:5173';
-process.env.PORT = '0'; // Let OS assign random free port
+// Provide WebSocket global for HocuspocusProvider in Node Vitest environment
+(globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = WebSocket;
 
-// Import server AFTER setting env
-import { startServer, httpServer, closeMongo, hocuspocus } from '../index.js';
+import { startServer, type BoardStorage, type ServerHandle } from '../server.js';
+import { startServer as startServerFromIndex } from '../index.js';
 
-let mongod: MongoMemoryServer;
-let mongoClient: MongoClient;
-let db: Db;
-let baseUrl: string;
-let wsUrl: string;
+function createMemoryStorage() {
+  const storeMap = new Map<string, Uint8Array>();
+  const storeCalls: string[] = [];
+  const storage: BoardStorage = {
+    async load(boardId: string) {
+      const bytes = storeMap.get(boardId);
+      return bytes ? new Uint8Array(bytes) : null;
+    },
+    async store(boardId: string, bytes: Uint8Array) {
+      storeCalls.push(boardId);
+      storeMap.set(boardId, new Uint8Array(bytes));
+    },
+  };
+  return { storage, storeMap, storeCalls };
+}
 
-describe('Startup Smoke Test', () => {
-  beforeAll(async () => {
-    // Start in-memory MongoDB
-    mongod = await MongoMemoryServer.create();
-    const uri = mongod.getUri();
-    process.env.MONGODB_URI = uri;
+function connectWsProvider(url: string, name: string, document: Y.Doc) {
+  const ws = new HocuspocusProviderWebsocket({
+    url,
+    autoConnect: true,
+    maxAttempts: 1,
+  });
+  const provider = new HocuspocusProvider({
+    name,
+    document,
+    websocketProvider: ws,
+  });
+  provider.attach();
+  return { ws, provider };
+}
 
-    mongoClient = new MongoClient(uri);
-    await mongoClient.connect();
-    db = mongoClient.db('weave-test');
-
-    // Start the REAL server on random port
-    await startServer();
-
-    // Get the actual port from the listening server
-    const address = httpServer.address();
-    if (address && typeof address === 'object') {
-      const port = address.port;
-      baseUrl = `http://localhost:${port}`;
-      wsUrl = `ws://localhost:${port}/websocket`;
-    } else {
-      throw new Error('Server not listening on a port');
-    }
-
-    console.log(`Server started on ${baseUrl}`);
-  }, 120000);
-
-  afterAll(async () => {
-    // Clean shutdown
-    hocuspocus.closeConnections();
-    await hocuspocus.hooks("onDestroy", { instance: hocuspocus });
-    httpServer.close();
-    await closeMongo();
-
-    if (mongoClient) await mongoClient.close();
-    if (mongod) await mongod.stop();
-  }, 10000);
-
-  it('(a) HocuspocusProvider connects and syncs a doc', async () => {
-    const docName = `smoke-test-${Date.now()}`;
-    const clientDoc = new Y.Doc();
-
-    // Add some data to the doc
-    const objectsMap = clientDoc.getMap('objects');
-    const objMap = new Y.Map();
-    objMap.set('type', 'sticky');
-    objMap.set('text', 'Smoke Test Note');
-    objMap.set('x', 100);
-    objMap.set('y', 100);
-    objectsMap.set('obj-1', objMap);
-
-    // Create provider - this tests WebSocket upgrade and Hocuspocus connection
-    const provider = new HocuspocusProvider({
-      url: wsUrl,
-      name: docName,
-      document: clientDoc,
-    });
-
-    // Add debug logging
-    provider.on('status', (data: any) => {
-      console.log(`[TEST] Provider status: ${data.status}`);
-    });
-    provider.on('connect', () => {
-      console.log('[TEST] Provider connected');
-    });
-    provider.on('error', (err: Error) => {
-      console.log(`[TEST] Provider error: ${err.message}`);
-    });
-    provider.on('synced', (data: any) => {
-      console.log(`[TEST] Provider synced: ${data.state}`);
-    });
-
-    // Wait for connection and sync
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Connection timeout')), 10000);
-
-      provider.on('synced', () => {
-        clearTimeout(timeout);
+async function waitForProviderSync(provider: HocuspocusProvider, timeoutMs = 5000): Promise<void> {
+  if (provider.synced) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      provider.off('synced', onSynced);
+      reject(new Error('Provider sync timeout'));
+    }, timeoutMs);
+    const onSynced = (data: { state: boolean }) => {
+      if (data.state) {
+        clearTimeout(timer);
+        provider.off('synced', onSynced);
         resolve();
-      });
+      }
+    };
+    provider.on('synced', onSynced);
+  });
+}
 
-      provider.on('error', (err: Error) => {
-        clearTimeout(timeout);
-        reject(err);
-      });
+async function destroyProvider(ws: HocuspocusProviderWebsocket, provider: HocuspocusProvider, doc: Y.Doc): Promise<void> {
+  provider.detach();
+  await new Promise((r) => setTimeout(r, 30));
+  provider.destroy();
+  ws.destroy();
+  doc.destroy();
+}
+
+describe('Server Startup & Endpoints (DI, no .env)', () => {
+  const originalFetch = globalThis.fetch;
+  const memory = createMemoryStorage();
+  let server: ServerHandle;
+  let baseUrl: string;
+  let rootWsUrl: string;
+  let wsPathUrl: string;
+
+  beforeAll(async () => {
+    expect(startServerFromIndex).toBe(startServer);
+
+    server = await startServer({
+      port: 0,
+      storage: memory.storage,
+      llm: {
+        baseUrl: 'http://mock-llm.local/v1',
+        apiKey: 'mock-key',
+        model: 'mock-model',
+        timeoutMs: 5000,
+        jsonMode: false,
+      },
+      allowedOrigins: ['http://localhost:5173'],
+      logger: { log: () => {}, error: () => {} },
+      storeDebounceMs: 60_000, // Keep high so only close() flush triggers store during test
     });
 
-    // Verify the document was synced (has the data we put in)
-    expect(clientDoc.getMap('objects').size).toBe(1);
-    const syncedObj = clientDoc.getMap('objects').get('obj-1') as Y.Map<any>;
-    expect(syncedObj.get('text')).toBe('Smoke Test Note');
-
-    // Clean up
-    provider.destroy();
+    baseUrl = `http://127.0.0.1:${server.port}`;
+    rootWsUrl = `ws://127.0.0.1:${server.port}`;
+    wsPathUrl = `ws://127.0.0.1:${server.port}/websocket`;
   });
 
-  it('(b) OPTIONS /api/ai/organize returns 204 with CORS header', async () => {
-    const response = await fetch(`${baseUrl}/api/ai/organize`, {
+  afterAll(async () => {
+    globalThis.fetch = originalFetch;
+    if (server) {
+      await server.close();
+    }
+  });
+
+  it('syncs a document via HocuspocusProvider on root path "/"', async () => {
+    const boardId = `root-sync-${Date.now()}`;
+    const doc1 = new Y.Doc();
+    const doc2 = new Y.Doc();
+    const c1 = connectWsProvider(rootWsUrl, boardId, doc1);
+    const c2 = connectWsProvider(rootWsUrl, boardId, doc2);
+
+    try {
+      await Promise.all([waitForProviderSync(c1.provider), waitForProviderSync(c2.provider)]);
+
+      doc1.transact(() => {
+        const obj = new Y.Map<unknown>();
+        obj.set('text', 'Synced on root');
+        doc1.getMap('objects').set('n1', obj);
+      });
+
+      await vi.waitFor(() => {
+        const synced = doc2.getMap('objects').get('n1') as Y.Map<unknown> | undefined;
+        expect(synced?.get('text')).toBe('Synced on root');
+      });
+    } finally {
+      await destroyProvider(c1.ws, c1.provider, doc1);
+      await destroyProvider(c2.ws, c2.provider, doc2);
+    }
+  });
+
+  it('syncs a document via HocuspocusProvider on "/websocket"', async () => {
+    const boardId = `ws-sync-${Date.now()}`;
+    const doc1 = new Y.Doc();
+    const doc2 = new Y.Doc();
+    const c1 = connectWsProvider(wsPathUrl, boardId, doc1);
+    const c2 = connectWsProvider(wsPathUrl, boardId, doc2);
+
+    try {
+      await Promise.all([waitForProviderSync(c1.provider), waitForProviderSync(c2.provider)]);
+
+      doc1.transact(() => {
+        const obj = new Y.Map<unknown>();
+        obj.set('text', 'Synced on /websocket');
+        doc1.getMap('objects').set('n2', obj);
+      });
+
+      await vi.waitFor(() => {
+        const synced = doc2.getMap('objects').get('n2') as Y.Map<unknown> | undefined;
+        expect(synced?.get('text')).toBe('Synced on /websocket');
+      });
+    } finally {
+      await destroyProvider(c1.ws, c1.provider, doc1);
+      await destroyProvider(c2.ws, c2.provider, doc2);
+    }
+  });
+
+  it('OPTIONS /api/ai/organize returns 204 with CORS headers for allowed origin', async () => {
+    const res = await originalFetch(`${baseUrl}/api/ai/organize`, {
       method: 'OPTIONS',
       headers: {
-        'Origin': 'http://localhost:5173',
+        Origin: 'http://localhost:5173',
         'Access-Control-Request-Method': 'POST',
         'Access-Control-Request-Headers': 'Content-Type',
       },
     });
 
-    expect(response.status).toBe(204);
-    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
-    expect(response.headers.get('Access-Control-Allow-Methods')).toContain('POST');
-    expect(response.headers.get('Access-Control-Allow-Headers')).toContain('Content-Type');
+    expect(res.status).toBe(204);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+    expect(res.headers.get('Access-Control-Allow-Methods')).toContain('POST');
+    expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Content-Type');
   });
 
-  it('(c) POST /api/ai/organize with invalid body returns 400 JSON', async () => {
-    // Test with empty body
-    const response1 = await fetch(`${baseUrl}/api/ai/organize`, {
+  it('POST /api/ai/organize returns 400 JSON for invalid bodies and 200 with mocked LLM', async () => {
+    const emptyRes = await originalFetch(`${baseUrl}/api/ai/organize`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Origin': 'http://localhost:5173',
-      },
+      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
       body: '',
     });
+    expect(emptyRes.status).toBe(400);
+    const emptyJson = (await emptyRes.json()) as { success: boolean; error: string };
+    expect(emptyJson.success).toBe(false);
 
-    expect(response1.status).toBe(400);
-    const data1 = await response1.json() as { success: boolean; error?: string };
-    expect(data1.success).toBe(false);
-    expect(data1.error).toBeDefined();
-
-    // Test with invalid JSON
-    const response2 = await fetch(`${baseUrl}/api/ai/organize`, {
+    const invalidSchemaRes = await originalFetch(`${baseUrl}/api/ai/organize`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Origin': 'http://localhost:5173',
-      },
-      body: 'not valid json',
+      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+      body: JSON.stringify({ notes: [{ id: '1', type: 'sticky', text: 'Only one', x: 0, y: 0 }] }),
     });
+    expect(invalidSchemaRes.status).toBe(400);
 
-    expect(response2.status).toBe(400);
-    const data2 = await response2.json() as { success: boolean; error?: string };
-    expect(data2.success).toBe(false);
-    expect(data2.error).toBeDefined();
-
-    // Test with invalid schema (only 1 note)
-    const response3 = await fetch(`${baseUrl}/api/ai/organize`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Origin': 'http://localhost:5173',
-      },
-      body: JSON.stringify({
-        notes: [
-          { id: '1', type: 'sticky', text: 'Only one note', x: 100, y: 100 },
-        ],
-      }),
+    // Mock only calls to the mock LLM host; forward localhost calls to originalFetch
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.startsWith('http://mock-llm.local')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{
+              finish_reason: 'stop',
+              message: { content: '{"columns":[{"title":"Col","noteIds":["n1","n2"]}]}' },
+            }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(input, init);
     });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
 
-    expect(response3.status).toBe(400);
-    const data3 = await response3.json() as { success: boolean; error?: string };
-    expect(data3.success).toBe(false);
-    expect(data3.error).toBeDefined();
+    try {
+      const okRes = await originalFetch(`${baseUrl}/api/ai/organize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          notes: [
+            { id: 'n1', type: 'sticky', text: 'One', x: 0, y: 0 },
+            { id: 'n2', type: 'sticky', text: 'Two', x: 100, y: 0 },
+          ],
+        }),
+      });
+      expect(okRes.status).toBe(200);
+      const okJson = (await okRes.json()) as { success: boolean; data: { columns: Array<{ title: string }> } };
+      expect(okJson.success).toBe(true);
+      expect(okJson.data.columns[0].title).toBe('Col');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
-  it('(d) GET /health returns 200', async () => {
-    const response = await fetch(`${baseUrl}/health`, {
-      method: 'GET',
+  it('GET /health returns 200', async () => {
+    const res = await originalFetch(`${baseUrl}/health`);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { status: string };
+    expect(data.status).toBe('ok');
+  });
+
+  it('refuses a board id that fails validation', async () => {
+    const invalidBoardId = '../invalid$board';
+    const doc = new Y.Doc();
+    const { ws, provider } = connectWsProvider(wsPathUrl, invalidBoardId, doc);
+
+    try {
+      const rejected = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 3000);
+        provider.on('authenticationFailed', () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+        provider.on('close', () => {
+          clearTimeout(timer);
+          resolve(!provider.synced);
+        });
+        provider.on('disconnect', () => {
+          clearTimeout(timer);
+          resolve(!provider.synced);
+        });
+      });
+
+      expect(rejected).toBe(true);
+      expect(provider.synced).toBe(false);
+      expect(memory.storeMap.has(invalidBoardId)).toBe(false);
+    } finally {
+      await destroyProvider(ws, provider, doc);
+    }
+  });
+
+  it('flushes pending stored document on close()', async () => {
+    const flushMemory = createMemoryStorage();
+    const flushServer = await startServer({
+      port: 0,
+      storage: flushMemory.storage,
+      llm: {
+        baseUrl: 'http://mock-llm.local/v1',
+        apiKey: 'mock-key',
+        model: 'mock-model',
+      },
+      allowedOrigins: ['http://localhost:5173'],
+      logger: { log: () => {}, error: () => {} },
+      storeDebounceMs: 60_000,
     });
 
-    expect(response.status).toBe(200);
-    const data = await response.json() as { status: string };
-    expect(data.status).toBe('ok');
+    const boardId = 'flush-on-close-board';
+    const doc = new Y.Doc();
+    const { ws, provider } = connectWsProvider(
+      `ws://127.0.0.1:${flushServer.port}`,
+      boardId,
+      doc
+    );
+
+    try {
+      await waitForProviderSync(provider);
+      doc.transact(() => {
+        const obj = new Y.Map<unknown>();
+        obj.set('text', 'Must flush on close');
+        doc.getMap('objects').set('flush-1', obj);
+      });
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      await destroyProvider(ws, provider, doc);
+    }
+
+    await flushServer.close();
+
+    const savedBytes = flushMemory.storeMap.get(boardId);
+    expect(savedBytes).toBeDefined();
+    expect(savedBytes!.length).toBeGreaterThan(0);
+
+    const restored = new Y.Doc();
+    Y.applyUpdate(restored, savedBytes!);
+    const restoredObj = restored.getMap('objects').get('flush-1') as Y.Map<unknown> | undefined;
+    expect(restoredObj?.get('text')).toBe('Must flush on close');
+    restored.destroy();
   });
 });

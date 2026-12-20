@@ -43,6 +43,8 @@ DONE:
   - Offline (`measured-convergence-offline.test.ts`): 3 clients, 1 disconnected, concurrent edits on all 3, reconnected with 0 lost edits
   - Load (`measured-load.test.ts`): 5 clients, 1,000 objects, 240 WebSocket samples (localhost): p50 = 1.11 ms, p95 = 2.20 ms, encoded doc = 285.50 KB
   - AI Eval (`npm run eval:ai` -> `server/scripts/eval-ai.ts`): 20 sample boards (`auto:fast` at `http://127.0.0.1:31415/v1`): baseline 40.0% 1st-try / 50.0% total valid, p50 = 42,568 ms; post-fix (`ai.ts` tolerant parsing, tightened prompt, `temperature: 0`, retry error feedback, 3s pacing, 429 backoff): 50.0% 1st-try, 10.0% after-retry (60.0% total valid), 40.0% failed (`timeout=5`, `no_json_found=1`, `json_parse_error=1`, `empty_columns=1`), p50 = 24,963 ms, p95 = 76,034 ms
+- AI multi-candidate extraction & length retry (`server/src/ai.ts`, `ai.test.ts`): collects all balanced JSON candidates and picks the last valid one, uses `<short title>`/`<note id>` placeholder example, retries `finish_reason: "length"` with `max_tokens: 2500` (48/48 `ai.test.ts` pass)
+- Server DI refactor (`server/src/server.ts`, `main.ts`, `index.ts`, `startup.test.ts`): side-effect-free `index.ts` and `startServer(options)` with injected `storage`, `llm`, `allowedOrigins`, `logger`; `main.ts` handles dotenv, env validation, MongoDB storage, and `SIGINT`/`SIGTERM`; WebSockets accept `/` and `/websocket`, invalid `boardId` refused, `close()` flushes pending stores; `startup.test.ts` rewritten with in-memory fake (7/7 pass, no `.env` dependency)
 
 IN PROGRESS / NEXT (in this order):
 1. Deploy, README (with architecture diagram & RESULTS.md numbers), demo video
