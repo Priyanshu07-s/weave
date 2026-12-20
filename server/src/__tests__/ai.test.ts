@@ -130,6 +130,8 @@ describe('AI Organize Feature', () => {
       expect(body.messages[1].content).toContain('2-5');
       expect(body.messages[1].content).toContain('max 40 characters');
       expect(body.messages[1].content).toContain('Example output shape');
+      expect(body.messages[1].content).toContain('<short title>');
+      expect(body.messages[1].content).toContain('<note id');
       expect(body.messages[1].content).toContain(JSON.stringify({ id: '1', text: 'Alpha', x: 12, y: 34 }));
       expect(body.messages[1].content).toContain(JSON.stringify({ id: '2', text: 'Beta', x: 56, y: 78 }));
       expect(body.messages[1].content).not.toContain('[object Object]');
@@ -349,6 +351,42 @@ describe('AI Organize Feature', () => {
         expect(schemaErr.zodPath).toBe('columns.0.title');
       }
     });
+
+    it('should pick real answer when model echoes placeholder example first', () => {
+      const rawResponse = `Here's a thinking process:
+Example shape: {"columns":[{"title":"<short title>","noteIds":["<note id 1>","<note id 2>"]}]}
+Or malformed: {"columns":[{"title":"...","noteIds":["..."]}]}
+Final JSON:
+\`\`\`json
+{"columns":[{"title":"Done","noteIds":["note-1","note-2"]},{"title":"Next","noteIds":["note-3","note-4"]}]}
+\`\`\``;
+      const result = validateAndCleanResponse(rawResponse, validNoteIds);
+      expect(result).not.toBeNull();
+      expect(result!.columns).toEqual([
+        { title: 'Done', noteIds: ['note-1', 'note-2'] },
+        { title: 'Next', noteIds: ['note-3', 'note-4'] },
+      ]);
+    });
+
+    it('should pick real answer when trailing placeholder example appears after it', () => {
+      const rawResponse = `{"columns":[{"title":"Done","noteIds":["note-1","note-2","note-3","note-4"]}]}
+Note: schema was {"columns":[{"title":"<short title>","noteIds":["<note id 1>"]}]}`;
+      const result = validateAndCleanResponse(rawResponse, validNoteIds);
+      expect(result).not.toBeNull();
+      expect(result!.columns).toEqual([
+        { title: 'Done', noteIds: ['note-1', 'note-2', 'note-3', 'note-4'] },
+      ]);
+    });
+
+    it('should fail cleanly without crashing when only placeholder example is returned', () => {
+      const rawResponse = '{"columns":[{"title":"<short title>","noteIds":["<note id 1>","<note id 2>"]}]}';
+      const diagnosed = diagnoseAndCleanResponse(rawResponse, validNoteIds);
+      expect(diagnosed.ok).toBe(false);
+      if (!diagnosed.ok) {
+        expect(diagnosed.bucket).toBe('empty_columns');
+      }
+      expect(validateAndCleanResponse(rawResponse, validNoteIds)).toBeNull();
+    });
   });
 
   describe('OrganizeRequestSchema', () => {
@@ -456,6 +494,71 @@ describe('AI Organize Feature', () => {
       expect(result.success).toBe(true);
       expect(result.success && result.data.columns.length).toBe(2);
       expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should handle echoed example then real answer via organizeWithAI', async () => {
+      const mockNotes = [
+        { id: 'n1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: 'n2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: 'Thinking: {"columns":[{"title":"<short title>","noteIds":["<note id 1>"]}]}\n{"columns":[{"title":"Tasks","noteIds":["n1","n2"]}]}',
+            },
+          }],
+        }),
+      });
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.20');
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.columns).toEqual([{ title: 'Tasks', noteIds: ['n1', 'n2'] }]);
+      }
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should retry once with max_tokens 2500 when finish_reason is length', async () => {
+      const mockNotes = [
+        { id: 'n1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: 'n2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            choices: [{
+              finish_reason: 'length',
+              message: { content: 'Here is a thinking process: {"columns":[{"title":"Partial' },
+            }],
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            choices: [{
+              finish_reason: 'stop',
+              message: { content: '{"columns":[{"title":"Done","noteIds":["n1","n2"]}]}' },
+            }],
+          }),
+        });
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.21');
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.columns).toEqual([{ title: 'Done', noteIds: ['n1', 'n2'] }]);
+      }
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      const firstBody = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+      const secondBody = JSON.parse(mockFetch.mock.calls[1][1].body as string);
+      expect(firstBody.max_tokens).toBe(1500);
+      expect(secondBody.max_tokens).toBe(2500);
+      expect(secondBody.messages[1].content).toContain('length');
     });
 
     it('should retry once on invalid output and succeed on second attempt', async () => {
