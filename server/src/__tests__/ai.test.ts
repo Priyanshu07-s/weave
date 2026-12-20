@@ -23,6 +23,9 @@ import {
   rateLimitMap,
   organizeWithAI,
   getLlmTimeoutMs,
+  getLlmMaxTokens,
+  getLlmReasoningEffort,
+  parseDurationToSeconds,
   isJsonModeEnabled,
   callLLM,
   type OrganizeRequest,
@@ -105,9 +108,45 @@ describe('AI Organize Feature', () => {
       }
     });
 
-    it('should send max_tokens 1500, temperature 0, JSON-serialized notes, and tightened prompt', async () => {
+    it('should default LLM_MAX_TOKENS to 4000 and LLM_REASONING_EFFORT to undefined', () => {
+      const origMax = process.env.LLM_MAX_TOKENS;
+      const origEffort = process.env.LLM_REASONING_EFFORT;
+      delete process.env.LLM_MAX_TOKENS;
+      delete process.env.LLM_REASONING_EFFORT;
+
+      expect(getLlmMaxTokens()).toBe(4000);
+      expect(getLlmReasoningEffort()).toBeUndefined();
+
+      process.env.LLM_MAX_TOKENS = '6000';
+      process.env.LLM_REASONING_EFFORT = 'low';
+      expect(getLlmMaxTokens()).toBe(6000);
+      expect(getLlmReasoningEffort()).toBe('low');
+
+      process.env.LLM_REASONING_EFFORT = 'invalid-effort';
+      expect(getLlmReasoningEffort()).toBeUndefined();
+
+      if (origMax === undefined) delete process.env.LLM_MAX_TOKENS;
+      else process.env.LLM_MAX_TOKENS = origMax;
+
+      if (origEffort === undefined) delete process.env.LLM_REASONING_EFFORT;
+      else process.env.LLM_REASONING_EFFORT = origEffort;
+    });
+
+    it('should parse Retry-After and Groq x-ratelimit-reset-* durations to seconds', () => {
+      expect(parseDurationToSeconds('4')).toBe(4);
+      expect(parseDurationToSeconds('2.5s')).toBe(2.5);
+      expect(parseDurationToSeconds('500ms')).toBe(0.5);
+      expect(parseDurationToSeconds('1m30s')).toBe(90);
+      expect(parseDurationToSeconds(null)).toBeUndefined();
+    });
+
+    it('should send default max_tokens 4000, temperature 0, JSON-serialized notes, and omit reasoning_effort when unset', async () => {
       const originalJsonMode = process.env.LLM_JSON_MODE;
+      const originalMaxTokens = process.env.LLM_MAX_TOKENS;
+      const originalEffort = process.env.LLM_REASONING_EFFORT;
       delete process.env.LLM_JSON_MODE;
+      delete process.env.LLM_MAX_TOKENS;
+      delete process.env.LLM_REASONING_EFFORT;
 
       mockFetch.mockResolvedValueOnce({
         ok: true,
@@ -123,8 +162,9 @@ describe('AI Organize Feature', () => {
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
       const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
-      expect(body.max_tokens).toBe(1500);
+      expect(body.max_tokens).toBe(4000);
       expect(body.temperature).toBe(0);
+      expect(body.reasoning_effort).toBeUndefined();
       expect(body.response_format).toBeUndefined();
       expect(body.messages[0].content).toContain('ONLY');
       expect(body.messages[1].content).toContain('2-5');
@@ -136,11 +176,35 @@ describe('AI Organize Feature', () => {
       expect(body.messages[1].content).toContain(JSON.stringify({ id: '2', text: 'Beta', x: 56, y: 78 }));
       expect(body.messages[1].content).not.toContain('[object Object]');
 
-      if (originalJsonMode === undefined) {
-        delete process.env.LLM_JSON_MODE;
-      } else {
-        process.env.LLM_JSON_MODE = originalJsonMode;
-      }
+      if (originalJsonMode === undefined) delete process.env.LLM_JSON_MODE;
+      else process.env.LLM_JSON_MODE = originalJsonMode;
+      if (originalMaxTokens === undefined) delete process.env.LLM_MAX_TOKENS;
+      else process.env.LLM_MAX_TOKENS = originalMaxTokens;
+      if (originalEffort === undefined) delete process.env.LLM_REASONING_EFFORT;
+      else process.env.LLM_REASONING_EFFORT = originalEffort;
+    });
+
+    it('should include reasoning_effort only when LLM_REASONING_EFFORT is set', async () => {
+      const originalEffort = process.env.LLM_REASONING_EFFORT;
+      process.env.LLM_REASONING_EFFORT = 'low';
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: '{"columns": [{"title": "A", "noteIds": ["1"]}]}' } }],
+        }),
+      });
+
+      await callLLM([
+        { id: '1', type: 'sticky', text: 'Alpha', x: 0, y: 0 },
+        { id: '2', type: 'sticky', text: 'Beta', x: 10, y: 10 },
+      ]);
+
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+      expect(body.reasoning_effort).toBe('low');
+
+      if (originalEffort === undefined) delete process.env.LLM_REASONING_EFFORT;
+      else process.env.LLM_REASONING_EFFORT = originalEffort;
     });
 
     it('should include response_format json_object ONLY when LLM_JSON_MODE=true', async () => {
@@ -521,7 +585,10 @@ Note: schema was {"columns":[{"title":"<short title>","noteIds":["<note id 1>"]}
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
-    it('should retry once with max_tokens 2500 when finish_reason is length', async () => {
+    it('should retry once with doubled max_tokens when finish_reason is length', async () => {
+      const origMax = process.env.LLM_MAX_TOKENS;
+      delete process.env.LLM_MAX_TOKENS;
+
       const mockNotes = [
         { id: 'n1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
         { id: 'n2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
@@ -556,9 +623,110 @@ Note: schema was {"columns":[{"title":"<short title>","noteIds":["<note id 1>"]}
       expect(mockFetch).toHaveBeenCalledTimes(2);
       const firstBody = JSON.parse(mockFetch.mock.calls[0][1].body as string);
       const secondBody = JSON.parse(mockFetch.mock.calls[1][1].body as string);
-      expect(firstBody.max_tokens).toBe(1500);
-      expect(secondBody.max_tokens).toBe(2500);
+      expect(firstBody.max_tokens).toBe(4000);
+      expect(secondBody.max_tokens).toBe(8000);
       expect(secondBody.messages[1].content).toContain('length');
+
+      if (origMax === undefined) delete process.env.LLM_MAX_TOKENS;
+      else process.env.LLM_MAX_TOKENS = origMax;
+    });
+
+    it('should retry once with doubled max_tokens on upstream 400 json_validate_failed', async () => {
+      const mockNotes = [
+        { id: 'n1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: 'n2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 400,
+          text: async () => JSON.stringify({
+            error: {
+              message: 'Failed to generate JSON: max completion tokens reached',
+              code: 'json_validate_failed',
+            },
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            choices: [{
+              finish_reason: 'stop',
+              message: { content: '{"columns":[{"title":"Done","noteIds":["n1","n2"]}]}' },
+            }],
+          }),
+        });
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.22', { maxTokens: 4000 });
+      expect(result.success).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      const firstBody = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+      const secondBody = JSON.parse(mockFetch.mock.calls[1][1].body as string);
+      expect(firstBody.max_tokens).toBe(4000);
+      expect(secondBody.max_tokens).toBe(8000);
+    });
+
+    it('should wait up to 10s on upstream 429 and succeed if retry works', async () => {
+      const mockNotes = [
+        { id: 'n1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: 'n2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+      const sleepSpy = vi.fn(async () => {});
+
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'retry-after': '4' }),
+          text: async () => JSON.stringify({ error: { message: 'Rate limit reached' } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            choices: [{
+              finish_reason: 'stop',
+              message: { content: '{"columns":[{"title":"Done","noteIds":["n1","n2"]}]}' },
+            }],
+          }),
+        });
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.23', { sleep: sleepSpy });
+      expect(result.success).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(sleepSpy).toHaveBeenCalledWith(4000);
+    });
+
+    it('should cap 429 wait at 10s and return 503 with Retry-After seconds if retry still returns 429', async () => {
+      const mockNotes = [
+        { id: 'n1', type: 'sticky', text: 'Note 1', x: 100, y: 100 },
+        { id: 'n2', type: 'sticky', text: 'Note 2', x: 200, y: 200 },
+      ];
+      const sleepSpy = vi.fn(async () => {});
+
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'x-ratelimit-reset-requests': '15s' }),
+          text: async () => '',
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'retry-after': '7' }),
+          text: async () => '',
+        });
+
+      const result = await organizeWithAI(mockNotes, '127.0.0.24', { sleep: sleepSpy });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(sleepSpy).toHaveBeenCalledWith(10_000);
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.statusCode).toBe(503);
+        expect(result.retryAfterSeconds).toBe(7);
+        expect(result.error).toBe('The AI provider is busy, try again in 7 seconds');
+      }
     });
 
     it('should retry once on invalid output and succeed on second attempt', async () => {

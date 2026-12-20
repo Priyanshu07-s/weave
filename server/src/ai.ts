@@ -13,8 +13,10 @@ const LLM_BASE_URL = process.env.LLM_BASE_URL || "http://localhost:31415/v1";
 const LLM_API_KEY = process.env.LLM_API_KEY || "";
 const LLM_MODEL = process.env.LLM_MODEL || "auto:smart";
 const DEFAULT_LLM_TIMEOUT_MS = 60_000;
-const LLM_MAX_TOKENS = 1500;
-const LLM_RETRY_LENGTH_MAX_TOKENS = 2500;
+const DEFAULT_LLM_MAX_TOKENS = 4000;
+const MAX_RETRY_WAIT_MS = 10_000;
+
+export type ReasoningEffort = "low" | "medium" | "high";
 
 /**
  * Get per-attempt LLM timeout in milliseconds from LLM_TIMEOUT_MS (default 60000)
@@ -24,6 +26,80 @@ export function getLlmTimeoutMs(): number {
   if (!raw) return DEFAULT_LLM_TIMEOUT_MS;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LLM_TIMEOUT_MS;
+}
+
+/**
+ * Get default max_tokens from LLM_MAX_TOKENS (default 4000)
+ */
+export function getLlmMaxTokens(): number {
+  const raw = process.env.LLM_MAX_TOKENS;
+  if (!raw) return DEFAULT_LLM_MAX_TOKENS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_LLM_MAX_TOKENS;
+}
+
+/**
+ * Get optional reasoning_effort from LLM_REASONING_EFFORT (low | medium | high)
+ */
+export function getLlmReasoningEffort(): ReasoningEffort | undefined {
+  const raw = process.env.LLM_REASONING_EFFORT?.trim().toLowerCase();
+  if (raw === "low" || raw === "medium" || raw === "high") {
+    return raw;
+  }
+  return undefined;
+}
+
+/**
+ * Parse duration string like "1s", "500ms", "1m30s", numeric seconds, or HTTP date to seconds.
+ */
+export function parseDurationToSeconds(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  const num = Number(trimmed);
+  if (Number.isFinite(num) && num >= 0) {
+    return num;
+  }
+
+  let totalSeconds = 0;
+  let matched = false;
+  const unitRegex = /(\d+(?:\.\d+)?)(ms|s|m|h)/gi;
+  for (const match of trimmed.matchAll(unitRegex)) {
+    matched = true;
+    const value = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (unit === "ms") totalSeconds += value / 1000;
+    else if (unit === "s") totalSeconds += value;
+    else if (unit === "m") totalSeconds += value * 60;
+    else if (unit === "h") totalSeconds += value * 3600;
+  }
+  if (matched) {
+    return totalSeconds;
+  }
+
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, (parsedDate - Date.now()) / 1000);
+  }
+
+  return undefined;
+}
+
+function extractRateLimitWaitSeconds(headers?: Headers): {
+  retryAfterSeconds?: number;
+  rateLimitResetSeconds?: number;
+} {
+  if (!headers) return {};
+  const retryAfterSeconds = parseDurationToSeconds(headers.get("retry-after"));
+  const resetReq = parseDurationToSeconds(headers.get("x-ratelimit-reset-requests"));
+  const resetTok = parseDurationToSeconds(headers.get("x-ratelimit-reset-tokens"));
+  const candidates = [resetReq, resetTok].filter(
+    (v): v is number => v !== undefined && Number.isFinite(v),
+  );
+  const rateLimitResetSeconds =
+    candidates.length > 0 ? Math.max(...candidates) : undefined;
+  return { retryAfterSeconds, rateLimitResetSeconds };
 }
 
 export class LLMTimeoutError extends Error {
@@ -36,13 +112,32 @@ export class LLMTimeoutError extends Error {
   }
 }
 
+export interface UpstreamErrorDetails {
+  upstreamCode?: string;
+  upstreamMessage?: string;
+  retryAfterSeconds?: number;
+  rateLimitResetSeconds?: number;
+}
+
 export class LLMUpstreamStatusError extends Error {
   readonly statusCode = 502;
   readonly upstreamStatus: number;
-  constructor(upstreamStatus: number) {
-    super(`AI service returned HTTP ${upstreamStatus}. Please try again.`);
+  readonly upstreamCode?: string;
+  readonly upstreamMessage?: string;
+  readonly retryAfterSeconds?: number;
+  readonly rateLimitResetSeconds?: number;
+
+  constructor(upstreamStatus: number, details: UpstreamErrorDetails = {}) {
+    const codePart = details.upstreamCode ? ` (${details.upstreamCode})` : "";
+    super(
+      `AI service returned HTTP ${upstreamStatus}${codePart}. Please try again.`,
+    );
     this.name = "LLMUpstreamStatusError";
     this.upstreamStatus = upstreamStatus;
+    this.upstreamCode = details.upstreamCode;
+    this.upstreamMessage = details.upstreamMessage;
+    this.retryAfterSeconds = details.retryAfterSeconds;
+    this.rateLimitResetSeconds = details.rateLimitResetSeconds;
   }
 }
 
@@ -109,6 +204,7 @@ export function checkRateLimit(ip: string): boolean {
 
 export type FailureBucket =
   | "timeout"
+  | "rate_limited"
   | "upstream_error_status"
   | "network_error"
   | "empty_response"
@@ -239,6 +335,7 @@ export interface CallLLMOptions {
   model?: string;
   retryError?: string;
   maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
   baseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
@@ -248,6 +345,7 @@ export interface CallLLMOptions {
 export interface CallLLMResult {
   content: string;
   finishReason: string | null;
+  rateLimitResetSeconds?: number;
 }
 
 /**
@@ -285,7 +383,8 @@ Rules:
   const apiKey = options.apiKey ?? LLM_API_KEY;
   const model = options.model ?? LLM_MODEL;
   const jsonMode = options.jsonMode ?? isJsonModeEnabled();
-  const maxTokens = options.maxTokens ?? LLM_MAX_TOKENS;
+  const maxTokens = options.maxTokens ?? getLlmMaxTokens();
+  const reasoningEffort = options.reasoningEffort ?? getLlmReasoningEffort();
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -308,6 +407,10 @@ Rules:
     requestBody.response_format = { type: "json_object" };
   }
 
+  if (reasoningEffort) {
+    requestBody.reasoning_effort = reasoningEffort;
+  }
+
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -321,8 +424,34 @@ Rules:
 
     clearTimeout(timeoutId);
 
+    const { retryAfterSeconds, rateLimitResetSeconds } =
+      extractRateLimitWaitSeconds(response.headers);
+
     if (!response.ok) {
-      throw new LLMUpstreamStatusError(response.status);
+      let upstreamCode: string | undefined;
+      let upstreamMessage: string | undefined;
+      try {
+        const errText = await response.text();
+        if (errText) {
+          const parsedErr = JSON.parse(errText) as {
+            error?: { code?: unknown; message?: unknown };
+          };
+          if (typeof parsedErr?.error?.code === "string") {
+            upstreamCode = parsedErr.error.code;
+          }
+          if (typeof parsedErr?.error?.message === "string") {
+            upstreamMessage = parsedErr.error.message.slice(0, 200);
+          }
+        }
+      } catch {
+        // Ignore body parse errors
+      }
+      throw new LLMUpstreamStatusError(response.status, {
+        upstreamCode,
+        upstreamMessage,
+        retryAfterSeconds,
+        rateLimitResetSeconds,
+      });
     }
 
     const data = (await response.json()) as {
@@ -335,6 +464,7 @@ Rules:
     return {
       content: choice?.message?.content || "",
       finishReason: choice?.finish_reason ?? null,
+      rateLimitResetSeconds: retryAfterSeconds ?? rateLimitResetSeconds,
     };
   } catch (error) {
     clearTimeout(timeoutId);
@@ -537,12 +667,29 @@ export interface OrganizeLLMConfig {
   apiKey?: string;
   model?: string;
   timeoutMs?: number;
+  maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
   jsonMode?: boolean;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTokenLimitOrJsonValidate400(err: LLMUpstreamStatusError): boolean {
+  if (err.upstreamStatus !== 400) return false;
+  const combined = `${err.upstreamCode ?? ""} ${err.upstreamMessage ?? ""}`;
+  return /json_validate_failed|max completion tokens reached|max_tokens/i.test(
+    combined,
+  );
 }
 
 /**
- * Organize notes with AI (retries once ONLY on invalid/truncated model output with error feedback,
- * never on timeout/network/HTTP error)
+ * Organize notes with AI:
+ * - Retries once on invalid/truncated output (finish_reason=length or 400 json_validate_failed/max-tokens doubles token limit)
+ * - Honors upstream 429 Retry-After / x-ratelimit-reset-* up to 10s and retries once; returns 503 if still busy
+ * - Never retries on timeout or network error
  */
 export async function organizeWithAI(
   notes: OrganizeRequest["notes"],
@@ -550,7 +697,7 @@ export async function organizeWithAI(
   llmConfig: OrganizeLLMConfig = {},
 ): Promise<
   | { success: true; data: OrganizeResponse }
-  | { success: false; error: string; statusCode: number }
+  | { success: false; error: string; statusCode: number; retryAfterSeconds?: number }
 > {
   // Rate limiting
   if (!checkRateLimit(ip)) {
@@ -582,12 +729,15 @@ export async function organizeWithAI(
     };
   }
 
-  // Call LLM (retry once only when model output is empty, cut off, or invalid JSON/schema)
+  const sleepFn = llmConfig.sleep ?? defaultSleep;
+  const initialMaxTokens = llmConfig.maxTokens ?? getLlmMaxTokens();
+  let nextMaxTokens = initialMaxTokens;
   let lastError = "AI returned an invalid response. Please try again.";
   let retryFeedback: string | undefined;
-  let nextMaxTokens = LLM_MAX_TOKENS;
+  let outputRetries = 0;
+  let rateLimitRetried = false;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let call = 0; call < 3; call++) {
     try {
       const { content, finishReason } = await callLLMDetailed(notes, {
         ...llmConfig,
@@ -596,11 +746,21 @@ export async function organizeWithAI(
       });
 
       if (finishReason === "length") {
-        retryFeedback =
-          "Response was cut off at max_tokens (finish_reason=length). Keep output concise and return complete valid JSON.";
-        nextMaxTokens = LLM_RETRY_LENGTH_MAX_TOKENS;
-        lastError = "AI response was truncated before completing JSON. Please try again.";
-        continue;
+        if (outputRetries < 1) {
+          outputRetries++;
+          retryFeedback =
+            "Response was cut off at max_tokens (finish_reason=length). Keep output concise and return complete valid JSON.";
+          nextMaxTokens = nextMaxTokens * 2;
+          lastError =
+            "AI response was truncated before completing JSON. Please try again.";
+          continue;
+        }
+        return {
+          success: false,
+          statusCode: 502,
+          error:
+            "AI response was truncated before completing JSON. Please try again.",
+        };
       }
 
       const diagnosed = diagnoseAndCleanResponse(content, validNoteIds);
@@ -608,20 +768,65 @@ export async function organizeWithAI(
         return { success: true, data: diagnosed.data };
       }
 
-      retryFeedback = diagnosed.reason;
-      lastError = "AI returned an invalid response. Please try again.";
+      if (outputRetries < 1) {
+        outputRetries++;
+        retryFeedback = diagnosed.reason;
+        lastError = "AI returned an invalid response. Please try again.";
+        continue;
+      }
+
+      return {
+        success: false,
+        statusCode: 502,
+        error: "AI returned an invalid response. Please try again.",
+      };
     } catch (error) {
-      if (
-        error instanceof LLMTimeoutError ||
-        error instanceof LLMUpstreamStatusError ||
-        error instanceof LLMNetworkError
-      ) {
+      if (error instanceof LLMUpstreamStatusError) {
+        if (error.upstreamStatus === 429) {
+          const waitSec = error.retryAfterSeconds ?? error.rateLimitResetSeconds;
+          if (!rateLimitRetried) {
+            rateLimitRetried = true;
+            const waitMs = Math.min(
+              MAX_RETRY_WAIT_MS,
+              Math.max(0, (waitSec ?? 2) * 1000),
+            );
+            if (waitMs > 0) {
+              await sleepFn(waitMs);
+            }
+            continue;
+          }
+          const retrySeconds = Math.max(1, Math.ceil(waitSec ?? 10));
+          return {
+            success: false,
+            statusCode: 503,
+            retryAfterSeconds: retrySeconds,
+            error: `The AI provider is busy, try again in ${retrySeconds} seconds`,
+          };
+        }
+
+        if (isTokenLimitOrJsonValidate400(error) && outputRetries < 1) {
+          outputRetries++;
+          nextMaxTokens = nextMaxTokens * 2;
+          retryFeedback =
+            "Previous request hit output JSON/token limit. Keep JSON compact and valid.";
+          continue;
+        }
+
         return {
           success: false,
           statusCode: error.statusCode,
           error: error.message,
         };
       }
+
+      if (error instanceof LLMTimeoutError || error instanceof LLMNetworkError) {
+        return {
+          success: false,
+          statusCode: error.statusCode,
+          error: error.message,
+        };
+      }
+
       return {
         success: false,
         statusCode: 502,

@@ -259,6 +259,9 @@ export async function startServer(
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ success: true, data: result.data }));
           } else {
+            if (result.retryAfterSeconds !== undefined) {
+              res.setHeader("Retry-After", String(result.retryAfterSeconds));
+            }
             res.writeHead(result.statusCode, {
               "Content-Type": "application/json",
             });

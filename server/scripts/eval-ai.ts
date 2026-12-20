@@ -10,8 +10,9 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import "dotenv/config";
 import {
-  callLLM,
+  callLLMDetailed,
   diagnoseAndCleanResponse,
+  getLlmMaxTokens,
   LLMNetworkError,
   LLMTimeoutError,
   LLMUpstreamStatusError,
@@ -508,11 +509,14 @@ interface FailureRecord {
   reason: string;
   zodPath?: string;
   upstreamStatus?: number;
+  upstreamCode?: string;
+  upstreamMessage?: string;
   replyPreview: string;
 }
 
 const ALL_BUCKETS: FailureBucket[] = [
   "timeout",
+  "rate_limited",
   "upstream_error_status",
   "network_error",
   "empty_response",
@@ -522,17 +526,26 @@ const ALL_BUCKETS: FailureBucket[] = [
   "empty_columns",
 ];
 
+function getEvalDelayMs(): number {
+  const raw = process.env.EVAL_DELAY_MS;
+  if (!raw) return 8_000;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 8_000;
+}
+
 async function main(): Promise<void> {
   const boards = buildSampleBoards();
   const baseUrl = process.env.LLM_BASE_URL || "http://localhost:31415/v1";
   const model = process.env.EVAL_MODEL || process.env.LLM_MODEL || "auto:smart";
   const isLocalhost =
     baseUrl.includes("localhost") || baseUrl.includes("127.0.0.1");
-  const INTER_BOARD_DELAY_MS = 3_000;
-  const RATE_LIMIT_BACKOFF_MS = 5_000;
+  const interBoardDelayMs = getEvalDelayMs();
+  const maxRateLimitBackoffMs = 10_000;
 
   console.log("=== Weave AI Evaluation (20 deterministic boards) ===");
-  console.log(`Endpoint: ${baseUrl} | Model: ${model}`);
+  console.log(
+    `Endpoint: ${baseUrl} | Model: ${model} | Delay: ${interBoardDelayMs} ms`,
+  );
 
   let firstTryValid = 0;
   let afterRetryValid = 0;
@@ -552,20 +565,43 @@ async function main(): Promise<void> {
     let lastBucket: FailureBucket = "empty_response";
     let lastZodPath: string | undefined;
     let lastUpstreamStatus: number | undefined;
+    let lastUpstreamCode: string | undefined;
+    let lastUpstreamMessage: string | undefined;
     let lastRawReply = "";
     let retryFeedback: string | undefined;
     let rateLimitRetried = false;
+    let outputRetries = 0;
+    let nextMaxTokens = getLlmMaxTokens();
+    let headerWaitSeconds = 0;
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let call = 0; call < 3; call++) {
       try {
-        const raw = await callLLM(board.notes, {
+        const res = await callLLMDetailed(board.notes, {
           model,
           retryError: retryFeedback,
+          maxTokens: nextMaxTokens,
         });
-        lastRawReply = raw || "";
+        if (res.rateLimitResetSeconds !== undefined) {
+          headerWaitSeconds = Math.max(headerWaitSeconds, res.rateLimitResetSeconds);
+        }
+        lastRawReply = res.content || "";
+
+        if (res.finishReason === "length") {
+          lastBucket = "json_parse_error";
+          detail = "finish_reason=length";
+          if (outputRetries < 1) {
+            outputRetries++;
+            nextMaxTokens *= 2;
+            retryFeedback =
+              "Response was cut off at max_tokens (finish_reason=length). Keep output concise.";
+            continue;
+          }
+          break;
+        }
+
         const diagnosed = diagnoseAndCleanResponse(lastRawReply, validIds);
         if (diagnosed.ok) {
-          status = attempt === 0 ? "first-try" : "after-retry";
+          status = outputRetries === 0 ? "first-try" : "after-retry";
           detail = `${diagnosed.data.columns.length} cols`;
           break;
         }
@@ -573,20 +609,63 @@ async function main(): Promise<void> {
         lastZodPath = diagnosed.zodPath;
         detail = diagnosed.reason;
         retryFeedback = diagnosed.reason;
-      } catch (err) {
-        if (err instanceof LLMUpstreamStatusError && err.upstreamStatus === 429 && !rateLimitRetried) {
-          rateLimitRetried = true;
-          console.log(`  [429 rate-limit] backing off ${RATE_LIMIT_BACKOFF_MS} ms and retrying board ${i + 1}...`);
-          await sleep(RATE_LIMIT_BACKOFF_MS);
-          attempt--; // retry the same attempt after 429 backoff
+
+        if (outputRetries < 1) {
+          outputRetries++;
           continue;
+        }
+        break;
+      } catch (err) {
+        if (err instanceof LLMUpstreamStatusError) {
+          const waitSec = err.retryAfterSeconds ?? err.rateLimitResetSeconds;
+          if (waitSec !== undefined) {
+            headerWaitSeconds = Math.max(headerWaitSeconds, waitSec);
+          }
+
+          if (err.upstreamStatus === 429) {
+            if (!rateLimitRetried) {
+              rateLimitRetried = true;
+              const backoffMs = Math.min(
+                maxRateLimitBackoffMs,
+                Math.max(0, (waitSec ?? 5) * 1000),
+              );
+              console.log(
+                `  [429 rate-limit] waiting ${backoffMs} ms (header=${waitSec ?? "none"}s) and retrying board ${i + 1}...`,
+              );
+              if (backoffMs > 0) await sleep(backoffMs);
+              continue;
+            }
+            lastBucket = "rate_limited";
+            lastUpstreamStatus = 429;
+            lastUpstreamCode = err.upstreamCode;
+            lastUpstreamMessage = err.upstreamMessage;
+            detail = err.message;
+            break;
+          }
+
+          const isToken400 =
+            err.upstreamStatus === 400 &&
+            /json_validate_failed|max completion tokens reached|max_tokens/i.test(
+              `${err.upstreamCode ?? ""} ${err.upstreamMessage ?? ""}`,
+            );
+          if (isToken400 && outputRetries < 1) {
+            outputRetries++;
+            nextMaxTokens *= 2;
+            retryFeedback =
+              "Previous request hit output JSON/token limit. Keep JSON compact and valid.";
+            continue;
+          }
+
+          lastBucket = "upstream_error_status";
+          lastUpstreamStatus = err.upstreamStatus;
+          lastUpstreamCode = err.upstreamCode;
+          lastUpstreamMessage = err.upstreamMessage;
+          detail = err.message;
+          break;
         }
 
         if (err instanceof LLMTimeoutError) {
           lastBucket = "timeout";
-        } else if (err instanceof LLMUpstreamStatusError) {
-          lastBucket = "upstream_error_status";
-          lastUpstreamStatus = err.upstreamStatus;
         } else if (err instanceof LLMNetworkError) {
           lastBucket = "network_error";
         } else {
@@ -615,6 +694,8 @@ async function main(): Promise<void> {
         reason: detail,
         ...(lastZodPath ? { zodPath: lastZodPath } : {}),
         ...(lastUpstreamStatus !== undefined ? { upstreamStatus: lastUpstreamStatus } : {}),
+        ...(lastUpstreamCode ? { upstreamCode: lastUpstreamCode } : {}),
+        ...(lastUpstreamMessage ? { upstreamMessage: lastUpstreamMessage } : {}),
         replyPreview: lastRawReply.slice(0, 500),
       });
     }
@@ -624,14 +705,30 @@ async function main(): Promise<void> {
     );
 
     if (i < boards.length - 1) {
-      await sleep(INTER_BOARD_DELAY_MS);
+      const paceMs = Math.max(
+        interBoardDelayMs,
+        Math.min(maxRateLimitBackoffMs, Math.ceil(headerWaitSeconds * 1000)),
+      );
+      if (paceMs > 0) {
+        await sleep(paceMs);
+      }
     }
   }
 
   const total = boards.length;
+  const totalValid = firstTryValid + afterRetryValid;
+  const rateLimitedCount = bucketCounts.get("rate_limited") ?? 0;
+  const noAnswerCount =
+    rateLimitedCount +
+    (bucketCounts.get("timeout") ?? 0) +
+    (bucketCounts.get("network_error") ?? 0);
+  const answeredBoards = Math.max(0, total - noAnswerCount);
+
   const validFirstTryPct = (firstTryValid / total) * 100;
   const validAfterRetryPct = (afterRetryValid / total) * 100;
-  const totalValidPct = ((firstTryValid + afterRetryValid) / total) * 100;
+  const totalValidAllPct = (totalValid / total) * 100;
+  const totalValidAnsweredPct =
+    answeredBoards > 0 ? (totalValid / answeredBoards) * 100 : 0;
   const failedPct = (failed / total) * 100;
 
   const sorted = [...latenciesMs].sort((a, b) => a - b);
@@ -646,7 +743,10 @@ async function main(): Promise<void> {
     `Valid after retry: ${afterRetryValid}/${total} (${validAfterRetryPct.toFixed(1)}%)`,
   );
   console.log(
-    `Total schema-valid: ${firstTryValid + afterRetryValid}/${total} (${totalValidPct.toFixed(1)}%)`,
+    `Valid rate (all boards): ${totalValid}/${total} (${totalValidAllPct.toFixed(1)}%)`,
+  );
+  console.log(
+    `Valid rate (answered boards): ${totalValid}/${answeredBoards} (${totalValidAnsweredPct.toFixed(1)}%)`,
   );
   console.log(`Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`);
   console.log(`Latency: p50 = ${p50.toFixed(0)} ms | p95 = ${p95.toFixed(0)} ms`);
@@ -669,6 +769,7 @@ async function main(): Promise<void> {
         model,
         endpoint: baseUrl,
         totalBoards: total,
+        answeredBoards,
         failedBoards: failed,
         buckets: Object.fromEntries(bucketCounts),
         failures: failureRecords,
@@ -693,8 +794,9 @@ async function main(): Promise<void> {
     .join(", ");
 
   appendResults([
-    `- Method: 20 deterministic sample boards (8–25 sticky notes each, 3s inter-board delay, 429 backoff retry) calling \`${model}\` at \`${baseUrl}\` (${isLocalhost ? "localhost proxy/gateway" : "remote API"}); latency measured from localhost client`,
-    `- Valid 1st try: ${firstTryValid}/${total} (${validFirstTryPct.toFixed(1)}%) | Valid after retry: ${afterRetryValid}/${total} (${validAfterRetryPct.toFixed(1)}%) | Total valid: ${totalValidPct.toFixed(1)}% | Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`,
+    `- Method: 20 deterministic sample boards (8–25 sticky notes each, ${interBoardDelayMs} ms pacing + header backoff) calling \`${model}\` at \`${baseUrl}\` (${isLocalhost ? "localhost proxy/gateway" : "remote API"}); latency measured from localhost client`,
+    `- Valid 1st try: ${firstTryValid}/${total} (${validFirstTryPct.toFixed(1)}%) | Valid after retry: ${afterRetryValid}/${total} (${validAfterRetryPct.toFixed(1)}%)`,
+    `- Valid rate (all boards): ${totalValid}/${total} (${totalValidAllPct.toFixed(1)}%) | Valid rate (answered boards): ${totalValid}/${answeredBoards} (${totalValidAnsweredPct.toFixed(1)}%) | Failed: ${failed}/${total} (${failedPct.toFixed(1)}%)`,
     `- Latency: p50 = ${p50.toFixed(0)} ms | p95 = ${p95.toFixed(0)} ms`,
     `- Failure buckets: ${nonZeroBuckets || "none (0 failures)"}`,
   ]);

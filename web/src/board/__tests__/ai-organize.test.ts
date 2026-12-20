@@ -258,6 +258,48 @@ describe('AI Organize Feature', () => {
       await expect(callOrganizeAPI(stickyNotes)).rejects.toThrow('LLM returned invalid output');
       expect(board.objectsMap.size).toBe(2);
     });
+
+    it('should surface friendly busy message on 503 from server', async () => {
+      const { board } = createTestBoard('ai-test-503-busy', 2);
+      const stickyNotes = getStickyNotes(board);
+      const busyMsg = 'The AI provider is busy, try again in 6 seconds';
+
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        json: async () => ({ success: false, error: busyMsg }),
+      });
+
+      await expect(callOrganizeAPI(stickyNotes)).rejects.toThrow(busyMsg);
+      expect(board.objectsMap.size).toBe(2);
+
+      // Verify OrganizeAIButton renders the busy message visibly
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      const root = createRoot(container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(OrganizeAIButton, {
+              stickyNoteCount: 2,
+              onClick: () => {},
+              isLoading: false,
+              error: busyMsg,
+            })
+          );
+        });
+        expect(container.textContent).toContain(busyMsg);
+      } finally {
+        act(() => {
+          root.unmount();
+        });
+        container.remove();
+        (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+      }
+    });
   });
 
   describe('API URL Configuration', () => {

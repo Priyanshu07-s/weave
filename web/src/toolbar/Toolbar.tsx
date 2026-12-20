@@ -333,11 +333,9 @@ export function OrganizeAIButton({
           fontSize: '11px',
           color: '#FF6B6B',
           fontWeight: 500,
-          maxWidth: '180px',
+          maxWidth: '280px',
           textAlign: 'center',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
+          lineHeight: 1.25,
         }}>
           {error}
         </span>

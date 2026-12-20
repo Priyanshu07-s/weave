@@ -6,6 +6,7 @@
 import "dotenv/config";
 import { MongoClient } from "mongodb";
 import { startServer, type BoardStorage } from "./server.js";
+import type { ReasoningEffort } from "./ai.js";
 
 interface BoardDocument {
   _id: string;
@@ -67,6 +68,32 @@ async function main(): Promise<void> {
   const llmModel = process.env.LLM_MODEL || "auto:smart";
   const llmJsonMode = process.env.LLM_JSON_MODE === "true";
 
+  const rawMaxTokens = process.env.LLM_MAX_TOKENS;
+  const parsedMaxTokens = rawMaxTokens ? Number(rawMaxTokens) : 4000;
+  if (!Number.isFinite(parsedMaxTokens) || parsedMaxTokens <= 0) {
+    console.error(
+      `ERROR: LLM_MAX_TOKENS must be a positive number, got: ${rawMaxTokens}`,
+    );
+    process.exit(1);
+  }
+
+  const rawReasoning = process.env.LLM_REASONING_EFFORT?.trim().toLowerCase();
+  let reasoningEffort: ReasoningEffort | undefined;
+  if (rawReasoning) {
+    if (
+      rawReasoning === "low" ||
+      rawReasoning === "medium" ||
+      rawReasoning === "high"
+    ) {
+      reasoningEffort = rawReasoning;
+    } else {
+      console.error(
+        `ERROR: LLM_REASONING_EFFORT must be low, medium, or high, got: ${rawReasoning}`,
+      );
+      process.exit(1);
+    }
+  }
+
   const mongodbDb = process.env.MONGODB_DB || "weave";
   const port = parseInt(process.env.PORT || "1234", 10);
   const allowedOrigins = (
@@ -113,6 +140,8 @@ async function main(): Promise<void> {
       apiKey: llmApiKey,
       model: llmModel,
       timeoutMs: parsedTimeout,
+      maxTokens: Math.floor(parsedMaxTokens),
+      reasoningEffort,
       jsonMode: llmJsonMode,
     },
     allowedOrigins,

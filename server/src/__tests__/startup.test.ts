@@ -228,6 +228,34 @@ describe('Server Startup & Endpoints (DI, no .env)', () => {
       const okJson = (await okRes.json()) as { success: boolean; data: { columns: Array<{ title: string }> } };
       expect(okJson.success).toBe(true);
       expect(okJson.data.columns[0].title).toBe('Col');
+
+      // Upstream 429 twice -> server retries once and returns HTTP 503 with Retry-After header
+      mockFetch.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.startsWith('http://mock-llm.local')) {
+          return new Response(JSON.stringify({ error: { message: 'Too many requests' } }), {
+            status: 429,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '0' },
+          });
+        }
+        return originalFetch(input, init);
+      });
+
+      const busyRes = await originalFetch(`${baseUrl}/api/ai/organize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
+        body: JSON.stringify({
+          notes: [
+            { id: 'n1', type: 'sticky', text: 'One', x: 0, y: 0 },
+            { id: 'n2', type: 'sticky', text: 'Two', x: 100, y: 0 },
+          ],
+        }),
+      });
+      expect(busyRes.status).toBe(503);
+      expect(busyRes.headers.get('Retry-After')).toBe('1');
+      const busyJson = (await busyRes.json()) as { success: boolean; error: string };
+      expect(busyJson.success).toBe(false);
+      expect(busyJson.error).toBe('The AI provider is busy, try again in 1 seconds');
     } finally {
       globalThis.fetch = originalFetch;
     }
