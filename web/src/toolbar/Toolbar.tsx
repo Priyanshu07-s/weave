@@ -121,6 +121,10 @@ export function Toolbar({
   selectedId,
   onColorChange,
   currentColor,
+  scale = 1,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
   children,
 }: {
   activeTool: Tool;
@@ -128,6 +132,10 @@ export function Toolbar({
   selectedId?: string | null;
   onColorChange?: (color: string) => void;
   currentColor?: string;
+  scale?: number;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  onZoomReset?: () => void;
   children?: ReactNode;
 }) {
   const tools: Tool[] = ['select', 'sticky', 'rectangle', 'ellipse', 'text'];
@@ -149,6 +157,52 @@ export function Toolbar({
       </div>
       <div className="toolbar-divider" style={{ width: '1px', height: '24px', background: '#e0e0e0', margin: '0 12px' }} />
       <div className="toolbar-group toolbar-actions" style={{ display: 'flex', gap: '4px', marginLeft: 'auto', alignItems: 'center' }}>
+        {/* Zoom controls */}
+        {(onZoomOut || onZoomReset || onZoomIn) && (
+          <div className="toolbar-zoom" style={{ display: 'flex', alignItems: 'center', gap: '2px', marginRight: '8px', paddingRight: '8px', borderRight: '1px solid #e0e0e0' }}>
+            {onZoomOut && (
+              <button
+                type="button"
+                className="tool-button action-button"
+                title="Zoom Out (Ctrl+-)"
+                aria-label="Zoom out"
+                onClick={onZoomOut}
+                style={{ padding: '6px 8px' }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+            )}
+            {onZoomReset && (
+              <button
+                type="button"
+                className="tool-button action-button"
+                title="Reset Zoom (Ctrl+0)"
+                aria-label="Reset zoom"
+                onClick={onZoomReset}
+                style={{ padding: '6px 8px', minWidth: '52px', justifyContent: 'center', fontVariantNumeric: 'tabular-nums' }}
+              >
+                {Math.round(scale * 100)}%
+              </button>
+            )}
+            {onZoomIn && (
+              <button
+                type="button"
+                className="tool-button action-button"
+                title="Zoom In (Ctrl++)"
+                aria-label="Zoom in"
+                onClick={onZoomIn}
+                style={{ padding: '6px 8px' }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
         <button
           type="button"
           className="tool-button action-button"

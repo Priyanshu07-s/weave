@@ -16,23 +16,79 @@ export interface Transform {
   scale: number;
 }
 
-const MIN_SCALE = 0.1;
-const MAX_SCALE = 5;
+export const MIN_SCALE = 0.1;
+export const MAX_SCALE = 4;
 const GRID_SIZE = 50;
+
+export function clampScale(scale: number): number {
+  return Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale));
+}
+
+export function zoomAtCursor(
+  transform: Transform,
+  cursorX: number,
+  cursorY: number,
+  targetScale: number
+): Transform {
+  const newScale = clampScale(targetScale);
+  const scaleRatio = newScale / transform.scale;
+  return {
+    x: cursorX - (cursorX - transform.x) * scaleRatio,
+    y: cursorY - (cursorY - transform.y) * scaleRatio,
+    scale: newScale,
+  };
+}
+
+export interface WheelNavigationInput {
+  deltaX: number;
+  deltaY: number;
+  deltaMode?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  clientX: number;
+  clientY: number;
+}
+
+export function computeWheelTransform(
+  transform: Transform,
+  wheel: WheelNavigationInput,
+  rect: { left: number; top: number; height?: number }
+): Transform {
+  const modeMultiplier =
+    wheel.deltaMode === 1 ? 16 : wheel.deltaMode === 2 ? (rect.height || 800) : 1;
+  const dx = wheel.deltaX * modeMultiplier;
+  const dy = wheel.deltaY * modeMultiplier;
+
+  if (wheel.ctrlKey || wheel.metaKey) {
+    const cursorX = wheel.clientX - rect.left;
+    const cursorY = wheel.clientY - rect.top;
+    const clampedDy = Math.max(-200, Math.min(200, dy));
+    const zoomFactor = clampedDy === 0 ? 1 : Math.exp(-clampedDy * 0.0025);
+    return zoomAtCursor(transform, cursorX, cursorY, transform.scale * zoomFactor);
+  }
+
+  return {
+    x: transform.x - dx,
+    y: transform.y - dy,
+    scale: transform.scale,
+  };
+}
 
 export function Canvas({
   children,
   transform: controlledTransform,
   onTransformChange,
   onViewportChange,
+  allowEmptyLeftDragPan = false,
   onClick,
   onMouseMove,
   onMouseLeave,
 }: {
-  children: React.ReactNode;
+  children?: React.ReactNode;
   transform?: Transform;
   onTransformChange?: (transform: Transform) => void;
   onViewportChange?: (viewport: { width: number; height: number }) => void;
+  allowEmptyLeftDragPan?: boolean;
   onClick?: (e: React.MouseEvent<SVGSVGElement>) => void;
   onMouseMove?: (e: React.MouseEvent<SVGSVGElement>) => void;
   onMouseLeave?: (e: React.MouseEvent<SVGSVGElement>) => void;
@@ -41,9 +97,15 @@ export function Canvas({
   const [internalTransform, setInternalTransform] = useState<Transform>({ x: 0, y: 0, scale: 1 });
   const transform = controlledTransform ?? internalTransform;
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [isPanningState, setIsPanningState] = useState(false);
+  const [isSpacePressed, setIsSpacePressed] = useState(false);
   const isPanning = useRef(false);
+  const didPanRef = useRef(false);
+  const spacePressedRef = useRef(false);
   const panStart = useRef<Point>({ x: 0, y: 0 });
   const transformStart = useRef<Transform>({ x: 0, y: 0, scale: 1 });
+  const latestTransformRef = useRef<Transform>(transform);
+  latestTransformRef.current = transform;
 
   // Update viewport size on resize
   useEffect(() => {
@@ -64,41 +126,105 @@ export function Canvas({
 
   // Apply transform to SVG group
   const applyTransform = useCallback((newTransform: Transform) => {
-    const clampedScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, newTransform.scale));
-    const newT = { ...newTransform, scale: clampedScale };
+    const newT = { ...newTransform, scale: clampScale(newTransform.scale) };
     if (!controlledTransform) {
       setInternalTransform(newT);
     }
     onTransformChange?.(newT);
   }, [controlledTransform, onTransformChange]);
 
+  // Track Space key for temporary pan mode
+  useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      return (
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable
+      );
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.key === ' ') {
+        if (isTypingTarget(e.target)) return;
+        e.preventDefault();
+        if (!spacePressedRef.current) {
+          spacePressedRef.current = true;
+          setIsSpacePressed(true);
+        }
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.key === ' ') {
+        spacePressedRef.current = false;
+        setIsSpacePressed(false);
+      }
+    };
+
+    const handleBlur = () => {
+      spacePressedRef.current = false;
+      setIsSpacePressed(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, []);
+
+  // Prevent child object drag when holding Space or using middle/right mouse buttons
+  const handleMouseDownCapture = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
+    if (
+      e.button === 1 ||
+      e.button === 2 ||
+      (e.button === 0 && (spacePressedRef.current || e.shiftKey || e.altKey || e.ctrlKey))
+    ) {
+      e.stopPropagation();
+    }
+  }, []);
+
   // Pan handlers
   const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      // Pan with: space + drag, middle mouse, or right click
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      const isLeftOnEmptyCanvas =
+        e.button === 0 && allowEmptyLeftDragPan && e.target === svgRef.current;
+
       const shouldPan =
         e.button === 1 || // middle mouse
         e.button === 2 || // right click
-        (e.button === 0 && (e.shiftKey || e.altKey)) || // shift/alt + left click
-        (e.button === 0 && e.ctrlKey); // ctrl + left click (alternative)
+        (e.button === 0 && spacePressedRef.current) || // space + drag
+        (e.button === 0 && (e.shiftKey || e.altKey || e.ctrlKey)) || // modifier + drag
+        isLeftOnEmptyCanvas; // select tool drag on empty canvas
 
       if (!shouldPan) return;
 
       e.preventDefault();
+      e.stopPropagation();
       isPanning.current = true;
+      didPanRef.current = false;
+      setIsPanningState(true);
       panStart.current = { x: e.clientX, y: e.clientY };
-      transformStart.current = { ...transform };
-      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+      transformStart.current = { ...latestTransformRef.current };
+      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     },
-    [transform]
+    [allowEmptyLeftDragPan]
   );
 
   const handlePointerMove = useCallback(
-    (e: React.PointerEvent) => {
+    (e: React.PointerEvent<SVGSVGElement>) => {
       if (!isPanning.current) return;
 
       const dx = e.clientX - panStart.current.x;
       const dy = e.clientY - panStart.current.y;
+
+      if (!didPanRef.current && Math.hypot(dx, dy) > 3) {
+        didPanRef.current = true;
+      }
 
       applyTransform({
         x: transformStart.current.x + dx,
@@ -109,39 +235,66 @@ export function Canvas({
     [applyTransform]
   );
 
-  const handlePointerUp = useCallback((e: React.PointerEvent) => {
+  const handlePointerUp = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
     if (!isPanning.current) return;
     isPanning.current = false;
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    setIsPanningState(false);
+    try {
+      (e.currentTarget as Element).releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer capture wasn't active
+    }
+    setTimeout(() => {
+      didPanRef.current = false;
+    }, 0);
   }, []);
 
-  // Zoom handlers
-  const handleWheel = useCallback(
-    (e: React.WheelEvent) => {
+  // Native non-passive wheel listener to prevent browser scroll & pinch-zoom reliably
+  const applyTransformRef = useRef(applyTransform);
+  applyTransformRef.current = applyTransform;
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+
+    const handleNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
+      e.stopPropagation();
 
-      // Zoom toward cursor
-      const rect = svgRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      const rect = svg.getBoundingClientRect();
+      const nextTransform = computeWheelTransform(
+        latestTransformRef.current,
+        {
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        },
+        rect
+      );
 
-      const cursorX = e.clientX - rect.left;
-      const cursorY = e.clientY - rect.top;
+      applyTransformRef.current(nextTransform);
+    };
 
-      // Calculate zoom factor
-      const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
-      const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, transform.scale * zoomFactor));
+    const preventGesture = (e: Event) => {
+      e.preventDefault();
+    };
 
-      // Calculate new pan to zoom toward cursor
-      const scaleRatio = newScale / transform.scale;
-      const newX = cursorX - (cursorX - transform.x) * scaleRatio;
-      const newY = cursorY - (cursorY - transform.y) * scaleRatio;
+    svg.addEventListener('wheel', handleNativeWheel, { passive: false });
+    svg.addEventListener('gesturestart', preventGesture, { passive: false });
+    svg.addEventListener('gesturechange', preventGesture, { passive: false });
 
-      applyTransform({ x: newX, y: newY, scale: newScale });
-    },
-    [transform, applyTransform]
-  );
+    return () => {
+      svg.removeEventListener('wheel', handleNativeWheel);
+      svg.removeEventListener('gesturestart', preventGesture);
+      svg.removeEventListener('gesturechange', preventGesture);
+    };
+  }, []);
 
-  // Touch pinch zoom
+  // Touch pinch zoom (non-passive so browser pinch/scroll never activates)
   const touchesRef = useRef<Map<number, Point>>(new Map());
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
@@ -167,7 +320,6 @@ export function Canvas({
 
         if (!prevTouch1 || !prevTouch2) return;
 
-        // Calculate distance between touches
         const prevDist = Math.hypot(
           prevTouch1.x - prevTouch2.x,
           prevTouch1.y - prevTouch2.y
@@ -180,9 +332,6 @@ export function Canvas({
         if (prevDist === 0) return;
 
         const scaleFactor = currDist / prevDist;
-        const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, transform.scale * scaleFactor));
-
-        // Center point between touches
         const centerX = (touch1.clientX + touch2.clientX) / 2;
         const centerY = (touch1.clientY + touch2.clientY) / 2;
 
@@ -191,24 +340,38 @@ export function Canvas({
 
         const cursorX = centerX - rect.left;
         const cursorY = centerY - rect.top;
+        const currentTransform = latestTransformRef.current;
 
-        const scaleRatio = newScale / transform.scale;
-        const newX = cursorX - (cursorX - transform.x) * scaleRatio;
-        const newY = cursorY - (cursorY - transform.y) * scaleRatio;
+        applyTransform(
+          zoomAtCursor(
+            currentTransform,
+            cursorX,
+            cursorY,
+            currentTransform.scale * scaleFactor
+          )
+        );
 
-        applyTransform({ x: newX, y: newY, scale: newScale });
-
-        // Update touch positions
         touchesRef.current.set(touch1.identifier, { x: touch1.clientX, y: touch1.clientY });
         touchesRef.current.set(touch2.identifier, { x: touch2.clientX, y: touch2.clientY });
       }
     },
-    [transform, applyTransform]
+    [applyTransform]
   );
 
   const handleTouchEnd = useCallback(() => {
     touchesRef.current.clear();
   }, []);
+
+  const handleSvgClick = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      if (didPanRef.current) {
+        didPanRef.current = false;
+        return;
+      }
+      onClick?.(e);
+    },
+    [onClick]
+  );
 
   // Prevent context menu on right click (used for panning)
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
@@ -223,7 +386,7 @@ export function Canvas({
       // Reset view: Ctrl/Cmd + 0
       if ((e.ctrlKey || e.metaKey) && e.key === '0') {
         e.preventDefault();
-        applyTransform({ x: viewport.width / 2, y: viewport.height / 2, scale: 1 });
+        applyTransform({ x: 0, y: 0, scale: 1 });
       }
 
       // Zoom in: Ctrl/Cmd + =
@@ -286,18 +449,20 @@ export function Canvas({
         width: '100%',
         height: '100%',
         touchAction: 'none',
-        cursor: isPanning.current ? 'grabbing' : 'grab',
+        overscrollBehavior: 'none',
+        cursor: isPanningState ? 'grabbing' : isSpacePressed || allowEmptyLeftDragPan ? 'grab' : 'default',
       }}
+      onMouseDownCapture={handleMouseDownCapture}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onPointerLeave={handlePointerUp}
-      onWheel={handleWheel}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onContextMenu={handleContextMenu}
-      onClick={onClick}
+      onClick={handleSvgClick}
       onMouseMove={onMouseMove}
       onMouseLeave={onMouseLeave}
     >

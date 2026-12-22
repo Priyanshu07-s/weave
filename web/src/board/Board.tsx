@@ -7,19 +7,21 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { nanoid } from 'nanoid';
-import { Canvas, createCoordinateUtils, type Point } from '../canvas';
+import { Canvas, createCoordinateUtils, zoomAtCursor, type Point } from '../canvas';
 import { Toolbar, type Tool, OrganizeAIButton } from '../toolbar';
 import { StickyNoteComponent } from '../objects/StickyNote';
 import { RectangleComponent } from '../objects/Rectangle';
 import { EllipseComponent } from '../objects/Ellipse';
 import { TextObjectComponent } from '../objects/TextObject';
+import type { ResizeHandle } from '../objects/ResizeHandles';
 import {
   useBoardObjects,
   useUndoRedo,
   getBoard,
 } from '../board';
-import { connectToServer, getConnectionStatus, onConnectionStatusChange, updateCursorPosition, updateSelection, getRemotePresence, onAwarenessChange } from '../board/provider';
+import { connectToServer, getConnectionStatus, getProvider, onConnectionStatusChange, updateCursorPosition, updateSelection, getRemotePresence, onAwarenessChange } from '../board/provider';
 import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOfflineStateChange, forceSync } from '../board/offline';
+import { COLD_START_BANNER_TEXT, useColdStartBanner } from './coldStart';
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
@@ -31,19 +33,24 @@ import type { StickyNote } from './types';
 export function Board() {
   const { boardId } = useParams<{ boardId: string }>();
   const navigate = useNavigate();
+  const needsGeneratedBoardId = !boardId || boardId === 'new';
 
-  // If no boardId (e.g., /board/new), generate one and redirect
+  // If no boardId (e.g., /board/new), generate one immediately without waiting for network
   useEffect(() => {
-    if (!boardId) {
-      const newId = nanoid(10);
+    if (needsGeneratedBoardId) {
+      const newId = nanoid(21);
       navigate(`/board/${newId}`, { replace: true });
     }
-  }, [boardId, navigate]);
+  }, [needsGeneratedBoardId, navigate]);
 
-  // Don't render until we have a boardId
-  if (!boardId) {
+  if (needsGeneratedBoardId) {
     return null;
   }
+
+  return <BoardView boardId={boardId} />;
+}
+
+export function BoardView({ boardId }: { boardId: string }) {
 
   const [activeTool, setActiveTool] = useState<Tool>('select');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -74,6 +81,19 @@ export function Board() {
   const objectStartPos = useRef<Point>({ x: 0, y: 0 });
   const rafId = useRef<number | null>(null);
   const pendingUpdate = useRef<{ id: string; x: number; y: number; w?: number; h?: number } | null>(null);
+  const scaleRef = useRef(transform.scale);
+  scaleRef.current = transform.scale;
+  const resizeStateRef = useRef<{
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+    handle: ResizeHandle;
+  } | null>(null);
+  const pendingResizeUpdate = useRef<{ id: string; x: number; y: number; w: number; h: number } | null>(null);
   const cursorThrottleRef = useRef<number | null>(null);
   const lastCursorPos = useRef<Point>({ x: 0, y: 0 });
 
@@ -318,117 +338,140 @@ export function Board() {
     [objects, handleDragMove, handleDragEnd, board]
   );
 
+  const handleRetryConnect = useCallback(() => {
+    const provider = getProvider();
+    if (provider && !provider.isSynced) {
+      provider.connect();
+    }
+  }, []);
+
+  const showColdStartBanner = useColdStartBanner(connectionStatus === 'connected', {
+    onRetryConnect: handleRetryConnect,
+  });
+
+  // Resize handlers (top-level hooks; active resize state kept in ref so no hooks inside callbacks)
+  const handleResizeMove = useCallback(
+    (e: PointerEvent | MouseEvent) => {
+      const state = resizeStateRef.current;
+      if (!state) return;
+
+      const scale = Math.max(0.1, scaleRef.current);
+      const deltaX = (e.clientX - state.startClientX) / scale;
+      const deltaY = (e.clientY - state.startClientY) / scale;
+
+      let newX = state.startX;
+      let newY = state.startY;
+      let newW = state.startW;
+      let newH = state.startH;
+
+      switch (state.handle) {
+        case 'se':
+          newW = Math.max(50, state.startW + deltaX);
+          newH = Math.max(50, state.startH + deltaY);
+          break;
+        case 'sw':
+          newW = Math.max(50, state.startW - deltaX);
+          newX = state.startX + (state.startW - newW);
+          newH = Math.max(50, state.startH + deltaY);
+          break;
+        case 'ne':
+          newW = Math.max(50, state.startW + deltaX);
+          newH = Math.max(50, state.startH - deltaY);
+          newY = state.startY + (state.startH - newH);
+          break;
+        case 'nw':
+          newW = Math.max(50, state.startW - deltaX);
+          newX = state.startX + (state.startW - newW);
+          newH = Math.max(50, state.startH - deltaY);
+          newY = state.startY + (state.startH - newH);
+          break;
+      }
+
+      pendingResizeUpdate.current = { id: state.id, x: newX, y: newY, w: newW, h: newH };
+      board.updateDuringGesture(state.id, { x: newX, y: newY, w: newW, h: newH });
+    },
+    [board]
+  );
+
+  const handleResizeEnd = useCallback(
+    function onResizeEnd() {
+      if (!resizeStateRef.current) return;
+      resizeStateRef.current = null;
+
+      window.removeEventListener('pointermove', handleResizeMove);
+      window.removeEventListener('mousemove', handleResizeMove);
+      window.removeEventListener('pointerup', onResizeEnd);
+      window.removeEventListener('mouseup', onResizeEnd);
+      window.removeEventListener('pointercancel', onResizeEnd);
+      window.removeEventListener('blur', onResizeEnd);
+
+      if (pendingResizeUpdate.current) {
+        board.updateDuringGesture(pendingResizeUpdate.current.id, {
+          x: pendingResizeUpdate.current.x,
+          y: pendingResizeUpdate.current.y,
+          w: pendingResizeUpdate.current.w,
+          h: pendingResizeUpdate.current.h,
+        });
+        pendingResizeUpdate.current = null;
+      }
+      board.endGesture();
+    },
+    [handleResizeMove, board]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (resizeStateRef.current) {
+        handleResizeEnd();
+      }
+    };
+  }, [handleResizeEnd]);
+
   // Start resizing an object
   // handle: 'se' (bottom-right), 'sw' (bottom-left), 'ne' (top-right), 'nw' (top-left)
   const handleResizeStart = useCallback(
-    (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: 'se' | 'sw' | 'ne' | 'nw' = 'se') => {
+    (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: ResizeHandle = 'se') => {
       const obj = objects.find((o) => o.id === id);
       if (!obj) return;
 
-      draggingId.current = id;
-      dragStart.current = { x: clientX, y: clientY };
-      objectStartPos.current = { x: obj.x, y: obj.y };
-      // Store resize-specific state
-      const resizeStart = { w: startW, h: startH, x: obj.x, y: obj.y };
+      resizeStateRef.current = {
+        id,
+        startClientX: clientX,
+        startClientY: clientY,
+        startX: obj.x,
+        startY: obj.y,
+        startW,
+        startH,
+        handle,
+      };
+      pendingResizeUpdate.current = null;
       setSelectedId(id);
       updateSelection([id]);
 
       // Begin gesture batching for single undo step
       board.beginGesture();
 
-      const handleResizeMove = useCallback(
-        (e: MouseEvent) => {
-          if (!draggingId.current) return;
-
-          const dx = e.clientX - dragStart.current.x;
-          const dy = e.clientY - dragStart.current.y;
-
-          // Convert deltas to canvas coordinates (divide by zoom scale)
-          const deltaX = dx / transform.scale;
-          const deltaY = dy / transform.scale;
-
-          let newX = resizeStart.x;
-          let newY = resizeStart.y;
-          let newW = resizeStart.w;
-          let newH = resizeStart.h;
-
-          // Calculate new position and size based on handle
-          switch (handle) {
-            case 'se': // bottom-right: only w/h change
-              newW = Math.max(50, resizeStart.w + deltaX);
-              newH = Math.max(50, resizeStart.h + deltaY);
-              break;
-            case 'sw': // bottom-left: x and w change
-              newX = Math.min(resizeStart.x + resizeStart.w - 50, resizeStart.x + deltaX);
-              newW = Math.max(50, resizeStart.x + resizeStart.w - newX);
-              newH = Math.max(50, resizeStart.h + deltaY);
-              break;
-            case 'ne': // top-right: y and h change
-              newW = Math.max(50, resizeStart.w + deltaX);
-              newY = Math.min(resizeStart.y + resizeStart.h - 50, resizeStart.y + deltaY);
-              newH = Math.max(50, resizeStart.y + resizeStart.h - newY);
-              break;
-            case 'nw': // top-left: x, y, w, h all change
-              newX = Math.min(resizeStart.x + resizeStart.w - 50, resizeStart.x + deltaX);
-              newW = Math.max(50, resizeStart.x + resizeStart.w - newX);
-              newY = Math.min(resizeStart.y + resizeStart.h - 50, resizeStart.y + deltaY);
-              newH = Math.max(50, resizeStart.y + resizeStart.h - newY);
-              break;
-          }
-
-          // Throttle updates with requestAnimationFrame
-          pendingUpdate.current = { id: draggingId.current, x: newX, y: newY, w: newW, h: newH };
-
-          if (rafId.current === null) {
-            rafId.current = requestAnimationFrame(() => {
-              if (pendingUpdate.current) {
-                board.updateDuringGesture(pendingUpdate.current.id, {
-                  x: pendingUpdate.current.x,
-                  y: pendingUpdate.current.y,
-                  w: pendingUpdate.current.w,
-                  h: pendingUpdate.current.h,
-                });
-                pendingUpdate.current = null;
-              }
-              rafId.current = null;
-            });
-          }
-        },
-        [transform.scale, board]
-      );
-
-      const handleResizeEnd = useCallback(() => {
-        draggingId.current = null;
-        window.removeEventListener('mousemove', handleResizeMove);
-        window.removeEventListener('mouseup', handleResizeEnd);
-        window.removeEventListener('pointerup', handleResizeEnd);
-        window.removeEventListener('pointercancel', handleResizeEnd);
-        window.removeEventListener('blur', handleResizeEnd);
-        if (rafId.current) {
-          cancelAnimationFrame(rafId.current);
-          rafId.current = null;
-          if (pendingUpdate.current) {
-            board.updateDuringGesture(pendingUpdate.current.id, {
-              x: pendingUpdate.current.x,
-              y: pendingUpdate.current.y,
-              w: pendingUpdate.current.w,
-              h: pendingUpdate.current.h,
-            });
-            pendingUpdate.current = null;
-          }
-        }
-        // End gesture batching - applies all updates in single transaction
-        board.endGesture();
-      }, [handleResizeMove, board]);
-
+      window.addEventListener('pointermove', handleResizeMove);
       window.addEventListener('mousemove', handleResizeMove);
-      window.addEventListener('mouseup', handleResizeEnd);
       window.addEventListener('pointerup', handleResizeEnd);
+      window.addEventListener('mouseup', handleResizeEnd);
       window.addEventListener('pointercancel', handleResizeEnd);
       window.addEventListener('blur', handleResizeEnd);
     },
-    [objects, transform.scale, board]
+    [objects, handleResizeMove, handleResizeEnd, board]
   );
+
+  const handleZoomIn = useCallback(() => {
+    setTransform((prev) => zoomAtCursor(prev, viewport.width / 2, viewport.height / 2, prev.scale * 1.2));
+  }, [viewport.width, viewport.height]);
+
+  const handleZoomOut = useCallback(() => {
+    setTransform((prev) => zoomAtCursor(prev, viewport.width / 2, viewport.height / 2, prev.scale / 1.2));
+  }, [viewport.width, viewport.height]);
+
+  const handleZoomReset = useCallback(() => {
+    setTransform({ x: 0, y: 0, scale: 1 });
+  }, []);
 
   // Get sticky notes for AI organize
   const stickyNotes = useMemo(() => objects.filter((o): o is StickyNote => o.type === 'sticky'), [objects]);
@@ -681,6 +724,10 @@ export function Board() {
         selectedId={selectedId}
         onColorChange={handleColorChange}
         currentColor={selectedColor}
+        scale={transform.scale}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onZoomReset={handleZoomReset}
       >
         <AvatarStack users={avatarUsers} maxVisible={5} size={28} />
         <OrganizeAIButton
@@ -691,11 +738,23 @@ export function Board() {
           statusMessage={aiStatusMessage}
         />
       </Toolbar>
+      {showColdStartBanner && (
+        <div
+          className="cold-start-banner"
+          role="status"
+          aria-live="polite"
+          data-testid="cold-start-banner"
+        >
+          <span className="cold-start-spinner" aria-hidden="true" />
+          <span>{COLD_START_BANNER_TEXT}</span>
+        </div>
+      )}
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>
         <Canvas
           transform={transform}
           onTransformChange={setTransform}
           onViewportChange={setViewport}
+          allowEmptyLeftDragPan={activeTool === 'select'}
           onClick={handleCanvasClick}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
@@ -730,6 +789,7 @@ export function Board() {
                     note={obj as import('../board/types').StickyNote}
                     boardId={boardId}
                     isSelected={selectedId === obj.id}
+                    scale={transform.scale}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}
@@ -741,6 +801,7 @@ export function Board() {
                     key={obj.id}
                     shape={obj as import('../board/types').Rectangle}
                     isSelected={selectedId === obj.id}
+                    scale={transform.scale}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}
@@ -752,6 +813,7 @@ export function Board() {
                     key={obj.id}
                     shape={obj as import('../board/types').Ellipse}
                     isSelected={selectedId === obj.id}
+                    scale={transform.scale}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}
@@ -764,6 +826,7 @@ export function Board() {
                     textObj={obj as import('../board/types').TextObject}
                     boardId={boardId}
                     isSelected={selectedId === obj.id}
+                    scale={transform.scale}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}

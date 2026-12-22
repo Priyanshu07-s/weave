@@ -4,7 +4,7 @@
  * Includes Yjs Awareness for presence (cursors, selections, user info)
  */
 
-import { HocuspocusProvider } from '@hocuspocus/provider';
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as awarenessProtocol from 'y-protocols/awareness.js';
 import { getBoard } from './doc';
 import { getLocalPresence } from './user';
@@ -12,17 +12,21 @@ import { getLocalPresence } from './user';
 // WebSocket URL from environment variable with fallback
 const WS_URL = import.meta.env?.VITE_WS_URL || 'ws://localhost:1234';
 
+export const WS_RETRY_DELAY_MS = 1000;
+export const WS_MAX_RETRY_DELAY_MS = 5000;
+
 interface ProviderStatus {
   status: 'connecting' | 'connected' | 'offline';
 }
 
+let websocketInstance: HocuspocusProviderWebsocket | null = null;
 let providerInstance: HocuspocusProvider | null = null;
 let currentBoardId: string | null = null;
 let awarenessInstance: awarenessProtocol.Awareness | null = null;
 
 /**
  * Connect to the Hocuspocus server for a specific board
- * Sets up Yjs Awareness for presence
+ * Sets up Yjs Awareness for presence and caps reconnect backoff at 5s.
  */
 export function connectToServer(boardId: string): HocuspocusProvider {
   // If already connected to this board, return existing provider
@@ -35,15 +39,24 @@ export function connectToServer(boardId: string): HocuspocusProvider {
   }
 
   // Disconnect from previous board if any
-  if (providerInstance) {
-    providerInstance.destroy();
+  if (providerInstance || websocketInstance) {
+    disconnect();
   }
 
   const doc = getBoard(boardId).doc;
   currentBoardId = boardId;
 
-  providerInstance = new HocuspocusProvider({
+  websocketInstance = new HocuspocusProviderWebsocket({
     url: WS_URL,
+    delay: WS_RETRY_DELAY_MS,
+    initialDelay: 0,
+    factor: 1.5,
+    maxDelay: WS_MAX_RETRY_DELAY_MS,
+    maxAttempts: 0,
+  });
+
+  providerInstance = new HocuspocusProvider({
+    websocketProvider: websocketInstance,
     name: boardId,
     document: doc,
   });
@@ -260,8 +273,13 @@ export function getConnectionStatus(): ProviderStatus {
     return { status: 'connected' };
   }
 
-  // @ts-expect-error - accessing internal state
-  if (providerInstance.ws?.readyState === WebSocket.OPEN || providerInstance.ws?.readyState === WebSocket.CONNECTING) {
+  const wsReadyState = websocketInstance?.webSocket?.readyState;
+  if (
+    wsReadyState === WebSocket.OPEN ||
+    wsReadyState === WebSocket.CONNECTING ||
+    websocketInstance?.status === 'connecting' ||
+    websocketInstance?.status === 'connected'
+  ) {
     return { status: 'connecting' };
   }
 
@@ -302,7 +320,11 @@ export function disconnect(): void {
   if (providerInstance) {
     providerInstance.destroy();
     providerInstance = null;
-    currentBoardId = null;
-    awarenessInstance = null;
   }
+  if (websocketInstance) {
+    websocketInstance.destroy();
+    websocketInstance = null;
+  }
+  currentBoardId = null;
+  awarenessInstance = null;
 }

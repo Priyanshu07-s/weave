@@ -5,22 +5,24 @@
 
 import { useState, useCallback } from 'react';
 import type { Rectangle } from '../board/types';
+import { ResizeHandles, type ResizeHandle } from './ResizeHandles';
 
 interface ShapeProps {
   shape: Rectangle;
   isSelected: boolean;
+  scale?: number;
   onSelect: (id: string) => void;
   onDragStart: (id: string, clientX: number, clientY: number) => void;
-  onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: 'se' | 'sw' | 'ne' | 'nw') => void;
+  onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: ResizeHandle) => void;
 }
 
 const DEFAULT_STROKE_WIDTH = 2;
 const DEFAULT_FILL = 'transparent';
-const HANDLE_SIZE = 12;
 
 export function RectangleComponent({
   shape,
   isSelected,
+  scale = 1,
   onSelect,
   onDragStart,
   onResizeStart,
@@ -62,12 +64,10 @@ export function RectangleComponent({
     [shape.id, isEditing, onDragStart]
   );
 
-  const createResizeHandler = useCallback(
-    (handle: 'se' | 'sw' | 'ne' | 'nw') => (e: React.MouseEvent) => {
+  const handleResizePointerDown = useCallback(
+    (clientX: number, clientY: number, handle: ResizeHandle) => {
       if (isEditing) return;
-      e.stopPropagation();
-      e.preventDefault();
-      onResizeStart(shape.id, e.clientX, e.clientY, shape.w, shape.h, handle);
+      onResizeStart(shape.id, clientX, clientY, shape.w, shape.h, handle);
     },
     [shape.id, isEditing, onResizeStart, shape.w, shape.h]
   );
@@ -96,43 +96,13 @@ export function RectangleComponent({
   // Render resize handles at all 4 corners
   const renderResizeHandles = () => {
     if (!isSelected || isEditing) return null;
-
-    const halfHandle = HANDLE_SIZE / 2;
     return (
-      <>
-        {/* Bottom-right (se) */}
-        <g
-          transform={`translate(${shape.w - halfHandle}, ${shape.h - halfHandle})`}
-          style={{ cursor: 'se-resize' }}
-          onMouseDown={createResizeHandler('se')}
-        >
-          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
-        </g>
-        {/* Bottom-left (sw) */}
-        <g
-          transform={`translate(${halfHandle}, ${shape.h - halfHandle})`}
-          style={{ cursor: 'sw-resize' }}
-          onMouseDown={createResizeHandler('sw')}
-        >
-          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
-        </g>
-        {/* Top-right (ne) */}
-        <g
-          transform={`translate(${shape.w - halfHandle}, ${halfHandle})`}
-          style={{ cursor: 'ne-resize' }}
-          onMouseDown={createResizeHandler('ne')}
-        >
-          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
-        </g>
-        {/* Top-left (nw) */}
-        <g
-          transform={`translate(${halfHandle}, ${halfHandle})`}
-          style={{ cursor: 'nw-resize' }}
-          onMouseDown={createResizeHandler('nw')}
-        >
-          <rect x={-halfHandle} y={-halfHandle} width={HANDLE_SIZE} height={HANDLE_SIZE} fill="#1F9A83" />
-        </g>
-      </>
+      <ResizeHandles
+        width={shape.w}
+        height={shape.h}
+        scale={scale}
+        onResizeStart={handleResizePointerDown}
+      />
     );
   };
 

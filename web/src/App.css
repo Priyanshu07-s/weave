@@ -148,3 +148,36 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #a1a1a1;
 }
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cold-start-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: #fff8e6;
+  border-bottom: 1px solid #f0d78c;
+  color: #6b4e00;
+  font-size: 13px;
+  font-weight: 500;
+  z-index: 9;
+}
+
+.cold-start-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(107, 78, 0, 0.25);
+  border-top-color: #6b4e00;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
