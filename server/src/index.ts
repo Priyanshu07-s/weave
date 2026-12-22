@@ -6,6 +6,9 @@
 export {
   startServer,
   isValidBoardId,
+  parseAllowedOrigins,
+  isOriginAllowed,
+  checkRequestOrigin,
   type BoardStorage,
   type ServerLogger,
   type StartServerOptions,

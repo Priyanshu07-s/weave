@@ -1,17 +1,35 @@
 /**
- * Server cold-start health wake and delayed waiting banner logic.
- * Fires GET {VITE_API_URL}/health immediately on load, shows a non-blocking
- * banner after 3s if the WebSocket has not synced yet, and keeps retrying
- * with capped exponential backoff (max 5s) until synced.
+ * Server cold-start health polling and 60s diagnostic banner logic.
+ * - Immediately and every 5s polls GET {VITE_API_URL}/health with a 5s timeout.
+ * - Shows "Waking up the server (can take up to a minute)" during the first 60s.
+ * - After 60s without WebSocket sync, diagnoses the reason:
+ *   - "Cannot reach the server" if /health fails
+ *   - "The server rejected this website (origin not allowed)" if /health succeeds
+ *   along with VITE_API_URL and VITE_WS_URL in a collapsible Details view.
  */
 
 import { useEffect, useState } from 'react';
 
 export const COLD_START_BANNER_DELAY_MS = 3000;
-export const COLD_START_INITIAL_BACKOFF_MS = 1000;
-export const COLD_START_MAX_BACKOFF_MS = 5000;
-export const COLD_START_BANNER_TEXT =
-  'Waking up the server, this can take up to a minute on the free plan...';
+export const COLD_START_DIAGNOSTIC_MS = 60_000;
+export const COLD_START_POLL_INTERVAL_MS = 5000;
+export const COLD_START_HEALTH_TIMEOUT_MS = 5000;
+
+export const COLD_START_WAKING_TEXT =
+  'Waking up the server (can take up to a minute)';
+export const COLD_START_UNREACHABLE_TEXT = 'Cannot reach the server';
+export const COLD_START_ORIGIN_REJECTED_TEXT =
+  'The server rejected this website (origin not allowed)';
+
+export type ColdStartStatus = 'hidden' | 'waking' | 'unreachable' | 'origin_rejected';
+
+export interface ColdStartState {
+  status: ColdStartStatus;
+  message: string | null;
+  apiUrl: string;
+  wsUrl: string;
+  healthOk: boolean | null;
+}
 
 export function getApiBaseUrl(overrideUrl?: string): string {
   const raw =
@@ -21,36 +39,45 @@ export function getApiBaseUrl(overrideUrl?: string): string {
   return raw.replace(/\/+$/, '');
 }
 
-export function computeColdStartBackoffMs(
-  attempt: number,
-  initialMs = COLD_START_INITIAL_BACKOFF_MS,
-  maxMs = COLD_START_MAX_BACKOFF_MS
-): number {
-  if (attempt <= 0) return Math.min(maxMs, initialMs);
-  return Math.min(maxMs, Math.round(initialMs * Math.pow(1.5, attempt)));
+export function getWsUrl(overrideUrl?: string): string {
+  return (
+    overrideUrl ??
+    import.meta.env?.VITE_WS_URL ??
+    'ws://localhost:1234'
+  );
 }
 
 export async function pingServerHealth(
   apiUrl?: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  timeoutMs: number = COLD_START_HEALTH_TIMEOUT_MS
 ): Promise<boolean> {
   const url = `${getApiBaseUrl(apiUrl)}/health`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchFn(url, { method: 'GET' });
+    const res = await fetchFn(url, {
+      method: 'GET',
+      signal: controller.signal,
+    });
     return res.ok;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
 export interface ColdStartMonitorOptions {
   apiUrl?: string;
+  wsUrl?: string;
   bannerDelayMs?: number;
-  initialBackoffMs?: number;
-  maxBackoffMs?: number;
+  diagnosticDelayMs?: number;
+  pollIntervalMs?: number;
+  healthTimeoutMs?: number;
   fetchFn?: typeof fetch;
   onRetryConnect?: () => void;
-  onBannerChange: (visible: boolean) => void;
+  onStateChange: (state: ColdStartState) => void;
 }
 
 export interface ColdStartMonitorHandle {
@@ -59,64 +86,118 @@ export interface ColdStartMonitorHandle {
 }
 
 /**
- * Starts a cold-start monitor for a board session:
- * - Immediately fires GET {VITE_API_URL}/health.
- * - Shows banner after 3s if not synced yet.
- * - Retries health ping + optional reconnect callback using capped backoff (<= 5s).
- * - Hides banner and stops timers as soon as synced becomes true.
+ * Starts health polling and timed cold-start / origin-rejection diagnostics.
  */
 export function startColdStartMonitor(
   isInitiallySynced: boolean,
   options: ColdStartMonitorOptions
 ): ColdStartMonitorHandle {
+  const apiUrl = getApiBaseUrl(options.apiUrl);
+  const wsUrl = getWsUrl(options.wsUrl);
   const bannerDelayMs = options.bannerDelayMs ?? COLD_START_BANNER_DELAY_MS;
-  const initialBackoffMs = options.initialBackoffMs ?? COLD_START_INITIAL_BACKOFF_MS;
-  const maxBackoffMs = options.maxBackoffMs ?? COLD_START_MAX_BACKOFF_MS;
+  const diagnosticDelayMs = options.diagnosticDelayMs ?? COLD_START_DIAGNOSTIC_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? COLD_START_POLL_INTERVAL_MS;
+  const healthTimeoutMs = options.healthTimeoutMs ?? COLD_START_HEALTH_TIMEOUT_MS;
   const fetchFn = options.fetchFn ?? fetch;
 
+  const startedAt = Date.now();
   let stopped = false;
   let synced = isInitiallySynced;
-  let attempt = 0;
+  let healthOk: boolean | null = null;
+  let lastKey = '';
+
   let bannerTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let diagnosticTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollInterval: ReturnType<typeof setInterval> | null = null;
 
   const clearTimers = () => {
     if (bannerTimer !== null) {
       clearTimeout(bannerTimer);
       bannerTimer = null;
     }
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
+    if (diagnosticTimer !== null) {
+      clearTimeout(diagnosticTimer);
+      diagnosticTimer = null;
+    }
+    if (pollInterval !== null) {
+      clearInterval(pollInterval);
+      pollInterval = null;
     }
   };
 
-  const scheduleNextRetry = () => {
-    if (stopped || synced) return;
-    const delayMs = computeColdStartBackoffMs(attempt, initialBackoffMs, maxBackoffMs);
-    attempt += 1;
-    retryTimer = setTimeout(() => {
-      if (stopped || synced) return;
-      void pingServerHealth(options.apiUrl, fetchFn).finally(() => {
-        if (stopped || synced) return;
-        options.onRetryConnect?.();
-        scheduleNextRetry();
-      });
-    }, delayMs);
+  const computeState = (): ColdStartState => {
+    if (synced) {
+      return { status: 'hidden', message: null, apiUrl, wsUrl, healthOk };
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < bannerDelayMs) {
+      return { status: 'hidden', message: null, apiUrl, wsUrl, healthOk };
+    }
+    if (elapsed < diagnosticDelayMs) {
+      return {
+        status: 'waking',
+        message: COLD_START_WAKING_TEXT,
+        apiUrl,
+        wsUrl,
+        healthOk,
+      };
+    }
+    if (healthOk === true) {
+      return {
+        status: 'origin_rejected',
+        message: COLD_START_ORIGIN_REJECTED_TEXT,
+        apiUrl,
+        wsUrl,
+        healthOk,
+      };
+    }
+    return {
+      status: 'unreachable',
+      message: COLD_START_UNREACHABLE_TEXT,
+      apiUrl,
+      wsUrl,
+      healthOk,
+    };
   };
 
-  // Always fire initial health wake check on load
-  void pingServerHealth(options.apiUrl, fetchFn);
+  const emitIfChanged = () => {
+    if (stopped) return;
+    const next = computeState();
+    const key = `${next.status}|${next.message ?? ''}|${String(next.healthOk)}`;
+    if (key !== lastKey) {
+      lastKey = key;
+      options.onStateChange(next);
+    }
+  };
 
-  if (synced) {
-    options.onBannerChange(false);
-  } else {
+  const runHealthPoll = () => {
+    if (stopped || synced) return;
+    void pingServerHealth(apiUrl, fetchFn, healthTimeoutMs).then((ok) => {
+      if (stopped || synced) return;
+      healthOk = ok;
+      emitIfChanged();
+    });
+  };
+
+  // Emit initial hidden state so URLs are populated cleanly
+  emitIfChanged();
+
+  if (!synced) {
+    runHealthPoll();
+
     bannerTimer = setTimeout(() => {
-      if (!stopped && !synced) {
-        options.onBannerChange(true);
-      }
+      emitIfChanged();
     }, bannerDelayMs);
-    scheduleNextRetry();
+
+    diagnosticTimer = setTimeout(() => {
+      emitIfChanged();
+    }, diagnosticDelayMs);
+
+    pollInterval = setInterval(() => {
+      if (stopped || synced) return;
+      options.onRetryConnect?.();
+      runHealthPoll();
+    }, pollIntervalMs);
   }
 
   return {
@@ -124,8 +205,8 @@ export function startColdStartMonitor(
       synced = nextSynced;
       if (nextSynced) {
         clearTimers();
-        options.onBannerChange(false);
       }
+      emitIfChanged();
     },
     stop() {
       stopped = true;
@@ -135,34 +216,56 @@ export function startColdStartMonitor(
 }
 
 /**
- * React hook wrapping startColdStartMonitor for UI components.
+ * React hook wrapping startColdStartMonitor for Board.tsx.
  */
 export function useColdStartBanner(
   isSynced: boolean,
-  options: Omit<ColdStartMonitorOptions, 'onBannerChange'> = {}
-): boolean {
-  const [showBanner, setShowBanner] = useState(false);
+  options: Omit<ColdStartMonitorOptions, 'onStateChange'> = {}
+): ColdStartState {
+  const apiUrl = getApiBaseUrl(options.apiUrl);
+  const wsUrl = getWsUrl(options.wsUrl);
+  const [state, setState] = useState<ColdStartState>({
+    status: 'hidden',
+    message: null,
+    apiUrl,
+    wsUrl,
+    healthOk: null,
+  });
 
   useEffect(() => {
     if (isSynced) {
-      setShowBanner(false);
+      setState((prev) =>
+        prev.status === 'hidden'
+          ? prev
+          : { status: 'hidden', message: null, apiUrl, wsUrl, healthOk: prev.healthOk }
+      );
       return;
     }
 
     const handle = startColdStartMonitor(false, {
-      apiUrl: options.apiUrl,
+      apiUrl,
+      wsUrl,
       bannerDelayMs: options.bannerDelayMs,
-      initialBackoffMs: options.initialBackoffMs,
-      maxBackoffMs: options.maxBackoffMs,
+      diagnosticDelayMs: options.diagnosticDelayMs,
+      pollIntervalMs: options.pollIntervalMs,
+      healthTimeoutMs: options.healthTimeoutMs,
       fetchFn: options.fetchFn,
       onRetryConnect: options.onRetryConnect,
-      onBannerChange: setShowBanner,
+      onStateChange: setState,
     });
 
     return () => {
       handle.stop();
     };
-  }, [isSynced, options.apiUrl, options.bannerDelayMs, options.initialBackoffMs, options.maxBackoffMs]);
+  }, [
+    isSynced,
+    apiUrl,
+    wsUrl,
+    options.bannerDelayMs,
+    options.diagnosticDelayMs,
+    options.pollIntervalMs,
+    options.healthTimeoutMs,
+  ]);
 
-  return showBanner;
+  return state;
 }

@@ -21,7 +21,7 @@ import {
 } from '../board';
 import { connectToServer, getConnectionStatus, getProvider, onConnectionStatusChange, updateCursorPosition, updateSelection, getRemotePresence, onAwarenessChange } from '../board/provider';
 import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOfflineStateChange, forceSync } from '../board/offline';
-import { COLD_START_BANNER_TEXT, useColdStartBanner } from './coldStart';
+import { useColdStartBanner } from './coldStart';
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
@@ -345,7 +345,7 @@ export function BoardView({ boardId }: { boardId: string }) {
     }
   }, []);
 
-  const showColdStartBanner = useColdStartBanner(connectionStatus === 'connected', {
+  const coldStart = useColdStartBanner(connectionStatus === 'connected', {
     onRetryConnect: handleRetryConnect,
   });
 
@@ -738,15 +738,30 @@ export function BoardView({ boardId }: { boardId: string }) {
           statusMessage={aiStatusMessage}
         />
       </Toolbar>
-      {showColdStartBanner && (
+      {coldStart.status !== 'hidden' && (
         <div
-          className="cold-start-banner"
+          className={`cold-start-banner ${
+            coldStart.status === 'waking' ? 'cold-start-banner--waking' : 'cold-start-banner--error'
+          }`}
           role="status"
           aria-live="polite"
           data-testid="cold-start-banner"
         >
-          <span className="cold-start-spinner" aria-hidden="true" />
-          <span>{COLD_START_BANNER_TEXT}</span>
+          <div className="cold-start-banner-main">
+            {coldStart.status === 'waking' && (
+              <span className="cold-start-spinner" aria-hidden="true" />
+            )}
+            <span>{coldStart.message}</span>
+            {(coldStart.status === 'unreachable' || coldStart.status === 'origin_rejected') && (
+              <details className="cold-start-details">
+                <summary>Details</summary>
+                <div className="cold-start-urls">
+                  <div><code>VITE_API_URL</code>: {coldStart.apiUrl}</div>
+                  <div><code>VITE_WS_URL</code>: {coldStart.wsUrl}</div>
+                </div>
+              </details>
+            )}
+          </div>
         </div>
       )}
       <div className="board-canvas" style={{ flex: 1, position: 'relative' }}>

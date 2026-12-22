@@ -160,9 +160,9 @@ body {
 
 .cold-start-banner {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
   padding: 8px 16px;
   background: #fff8e6;
   border-bottom: 1px solid #f0d78c;
@@ -170,6 +170,40 @@ body {
   font-size: 13px;
   font-weight: 500;
   z-index: 9;
+}
+
+.cold-start-banner--error {
+  background: #fff1f0;
+  border-bottom-color: #ffa39e;
+  color: #8c1d18;
+}
+
+.cold-start-banner-main {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cold-start-details {
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.cold-start-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.cold-start-urls {
+  margin-top: 6px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 4px;
+  text-align: left;
 }
 
 .cold-start-spinner {

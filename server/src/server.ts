@@ -41,6 +41,88 @@ export function isValidBoardId(boardId: string): boolean {
   return BOARD_ID_REGEX.test(boardId);
 }
 
+/**
+ * Parse a comma-separated list or array of allowed origins:
+ * - trims whitespace
+ * - removes trailing slashes
+ * - ignores empty entries
+ * - strips plain "*" so wildcard-all is never combined with credentials
+ */
+export function parseAllowedOrigins(input: string | string[]): string[] {
+  const rawItems = Array.isArray(input) ? input : input.split(",");
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const item of rawItems) {
+    const normalized = item.trim().replace(/\/+$/, "");
+    if (!normalized) continue;
+    // Never allow plain "*" (or bare wildcards without a scheme) with credentials
+    if (
+      normalized === "*" ||
+      (normalized.includes("*") && !normalized.includes("://"))
+    ) {
+      continue;
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+
+  return result;
+}
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchOriginPattern(normalizedOrigin: string, pattern: string): boolean {
+  if (!pattern || pattern === "*") return false;
+  if (!pattern.includes("*")) {
+    return normalizedOrigin === pattern;
+  }
+  if (!pattern.includes("://")) {
+    return false;
+  }
+
+  const regexSource =
+    "^" +
+    pattern
+      .split("*")
+      .map((segment) => escapeRegex(segment))
+      .join("[^/]*") +
+    "$";
+  return new RegExp(regexSource).test(normalizedOrigin);
+}
+
+export function isOriginAllowed(
+  origin: string,
+  allowedOrigins: string[],
+): boolean {
+  const normalizedOrigin = origin.trim().replace(/\/+$/, "");
+  if (!normalizedOrigin) return false;
+
+  const normalizedList = parseAllowedOrigins(allowedOrigins);
+  return normalizedList.some((pattern) =>
+    matchOriginPattern(normalizedOrigin, pattern),
+  );
+}
+
+export function checkRequestOrigin(
+  origin: string | undefined,
+  allowedOrigins: string[],
+): { hasOrigin: boolean; allowed: boolean; normalizedOrigin: string } {
+  if (!origin || !origin.trim()) {
+    return { hasOrigin: false, allowed: true, normalizedOrigin: "" };
+  }
+  const normalizedOrigin = origin.trim().replace(/\/+$/, "");
+  return {
+    hasOrigin: true,
+    allowed: isOriginAllowed(normalizedOrigin, allowedOrigins),
+    normalizedOrigin,
+  };
+}
+
 function isWebSocketPath(pathname: string): boolean {
   return (
     pathname === "/" ||
@@ -54,7 +136,7 @@ export async function startServer(
 ): Promise<ServerHandle> {
   const logger: ServerLogger = options.logger ?? console;
   const storeDebounceMs = options.storeDebounceMs ?? 2000;
-  const allowedOrigins = options.allowedOrigins;
+  const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
 
   const pendingStores = new Map<
     string,
@@ -167,19 +249,27 @@ export async function startServer(
       const parsedUrl = parse(req.url || "", true);
       const pathname = parsedUrl.pathname || "";
 
-      const origin = req.headers.origin || "";
-      const isAllowedOrigin =
-        allowedOrigins.includes(origin) || allowedOrigins.includes("*");
+      const origin = req.headers.origin;
+      const originCheck = checkRequestOrigin(origin, allowedOrigins);
 
-      const corsOrigin = isAllowedOrigin
-        ? origin || "*"
-        : allowedOrigins[0] || "";
-      if (corsOrigin) {
-        res.setHeader("Access-Control-Allow-Origin", corsOrigin);
+      if (originCheck.hasOrigin && !originCheck.allowed) {
+        logger.error(
+          `Rejected HTTP request from disallowed origin: ${origin} (allowed: ${allowedOrigins.join(", ") || "none"})`,
+        );
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ success: false, error: "Origin not allowed" }),
+        );
+        return;
       }
-      res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS, GET");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-      res.setHeader("Access-Control-Allow-Credentials", "true");
+
+      if (originCheck.hasOrigin && origin) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS, GET");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+      }
 
       if (req.method === "OPTIONS") {
         res.writeHead(204);
@@ -343,6 +433,19 @@ export async function startServer(
   httpServer.on("upgrade", async (req, socket, head) => {
     const parsedUrl = parse(req.url || "", true);
     const pathname = parsedUrl.pathname || "";
+
+    const origin = req.headers.origin;
+    const originCheck = checkRequestOrigin(origin, allowedOrigins);
+    if (originCheck.hasOrigin && !originCheck.allowed) {
+      logger.error(
+        `Rejected WebSocket upgrade from disallowed origin: ${origin} (allowed: ${allowedOrigins.join(", ") || "none"})`,
+      );
+      socket.write(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nOrigin not allowed",
+      );
+      socket.destroy();
+      return;
+    }
 
     if (isWebSocketPath(pathname)) {
       await wsAdapter.handleUpgrade(req, socket, head);
