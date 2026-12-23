@@ -22,18 +22,33 @@ import {
   COLD_START_WS_FAILED_TEXT,
   COLD_START_WS_GRACE_MS,
   checkServerHealth,
+  formatLastWsClose,
   startColdStartMonitor,
   useColdStartBanner,
   type ColdStartState,
+  type LastWsCloseSummary,
 } from '../coldStart';
+import { generateBoardId } from '../boardId';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+let mockLastWsClose: LastWsCloseSummary | null = null;
+const mockLastCloseListeners = new Set<(info: LastWsCloseSummary | null) => void>();
+
 vi.mock('../provider', () => ({
+  WS_RETRY_DELAY_MS: 2000,
   connectToServer: vi.fn(),
   getConnectionStatus: vi.fn(() => ({ status: 'connecting' })),
+  getLastWsClose: vi.fn(() => mockLastWsClose),
   getProvider: vi.fn(() => ({ isSynced: false, connect: vi.fn() })),
   onConnectionStatusChange: vi.fn(() => () => {}),
+  onLastWsCloseChange: vi.fn((cb: (info: LastWsCloseSummary | null) => void) => {
+    mockLastCloseListeners.add(cb);
+    return () => {
+      mockLastCloseListeners.delete(cb);
+    };
+  }),
+  reconnectIfDisconnected: vi.fn(),
   updateCursorPosition: vi.fn(),
   updateSelection: vi.fn(),
   getRemotePresence: vi.fn(() => []),
@@ -88,6 +103,8 @@ describe('Cold-start health polling & diagnostic banner', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    mockLastWsClose = null;
+    mockLastCloseListeners.clear();
     container = document.createElement('div');
     document.body.appendChild(container);
     localStorage.setItem('weave-display-name', 'Tester');
@@ -264,9 +281,18 @@ describe('Cold-start health polling & diagnostic banner', () => {
       );
     });
 
-    expect(currentPath).toMatch(/^\/board\/[A-Za-z0-9_-]{21}$/);
+    expect(currentPath).toMatch(/^\/board\/[a-z0-9]{16}$/);
+    expect(generateBoardId()).toMatch(/^[a-z0-9]{16}$/);
     expect(container.querySelector('.toolbar')).not.toBeNull();
     expect(container.querySelector('svg.canvas')).not.toBeNull();
+
+    // Emit a WebSocket close event (1006) before advancing timers
+    await act(async () => {
+      mockLastWsClose = { code: 1006, reason: 'abnormal closure' };
+      for (const listener of mockLastCloseListeners) {
+        listener(mockLastWsClose);
+      }
+    });
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(COLD_START_BANNER_DELAY_MS);
@@ -281,6 +307,38 @@ describe('Cold-start health polling & diagnostic banner', () => {
     const banner = container.querySelector('[data-testid="cold-start-banner"]');
     expect(banner?.textContent).toContain(COLD_START_UNREACHABLE_TEXT);
     expect(banner?.querySelector('details')?.textContent).toContain('Origin');
+    expect(banner?.querySelector('details')?.textContent).toContain(
+      'Last close: code 1006, reason abnormal closure'
+    );
+    expect(formatLastWsClose({ code: 1006, reason: '' })).toBe('Last close: code 1006, reason (none)');
+    expect(container.querySelector('.toolbar')).not.toBeNull();
+    expect(container.querySelector('svg.canvas')).not.toBeNull();
+  });
+
+  it('keeps existing board URLs with "-" and "_" working directly', async () => {
+    const okFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, type: 'cors' });
+    global.fetch = okFetch as unknown as typeof fetch;
+
+    let currentPath = '';
+    function LocationObserver() {
+      const loc = useLocation();
+      currentPath = loc.pathname;
+      return null;
+    }
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/board/lzSsJflrcEsiHjD2UhAG_'] },
+          React.createElement(App),
+          React.createElement(LocationObserver)
+        )
+      );
+    });
+
+    expect(currentPath).toBe('/board/lzSsJflrcEsiHjD2UhAG_');
     expect(container.querySelector('.toolbar')).not.toBeNull();
     expect(container.querySelector('svg.canvas')).not.toBeNull();
   });

@@ -12,25 +12,55 @@ import { getLocalPresence } from './user';
 // WebSocket URL from environment variable with fallback
 const WS_URL = import.meta.env?.VITE_WS_URL || 'ws://localhost:1234';
 
-export const WS_RETRY_DELAY_MS = 1000;
+export const WS_RETRY_DELAY_MS = 2000;
 export const WS_MAX_RETRY_DELAY_MS = 5000;
 
 interface ProviderStatus {
   status: 'connecting' | 'connected' | 'offline';
 }
 
+export interface LastWsCloseInfo {
+  code: number;
+  reason: string;
+}
+
 let websocketInstance: HocuspocusProviderWebsocket | null = null;
 let providerInstance: HocuspocusProvider | null = null;
 let currentBoardId: string | null = null;
 let awarenessInstance: awarenessProtocol.Awareness | null = null;
+let lastWsClose: LastWsCloseInfo | null = null;
+const lastWsCloseListeners = new Set<(info: LastWsCloseInfo | null) => void>();
+
+function notifyLastWsCloseListeners(): void {
+  for (const listener of lastWsCloseListeners) {
+    listener(lastWsClose);
+  }
+}
+
+export function getLastWsClose(): LastWsCloseInfo | null {
+  return lastWsClose;
+}
+
+export function onLastWsCloseChange(
+  callback: (info: LastWsCloseInfo | null) => void
+): () => void {
+  lastWsCloseListeners.add(callback);
+  return () => {
+    lastWsCloseListeners.delete(callback);
+  };
+}
 
 /**
  * Connect to the Hocuspocus server for a specific board
- * Sets up Yjs Awareness for presence and caps reconnect backoff at 5s.
+ * Attaches provider to the shared websocket before opening, enforces >= 2s backoff
+ * (capped at 5s), records the last WebSocket close code/reason, and sets up Awareness.
  */
-export function connectToServer(boardId: string): HocuspocusProvider {
+export function connectToServer(boardId: string, wsUrl: string = WS_URL): HocuspocusProvider {
   // If already connected to this board, return existing provider
   if (providerInstance && currentBoardId === boardId) {
+    if (!providerInstance.isAttached) {
+      providerInstance.attach();
+    }
     // Ensure awareness is set up even on reconnect
     if (providerInstance.awareness && !awarenessInstance) {
       setupAwareness(providerInstance);
@@ -45,14 +75,27 @@ export function connectToServer(boardId: string): HocuspocusProvider {
 
   const doc = getBoard(boardId).doc;
   currentBoardId = boardId;
+  lastWsClose = null;
+  notifyLastWsCloseListeners();
 
   websocketInstance = new HocuspocusProviderWebsocket({
-    url: WS_URL,
+    url: wsUrl,
+    autoConnect: false,
     delay: WS_RETRY_DELAY_MS,
+    minDelay: WS_RETRY_DELAY_MS,
     initialDelay: 0,
     factor: 1.5,
     maxDelay: WS_MAX_RETRY_DELAY_MS,
     maxAttempts: 0,
+  });
+
+  websocketInstance.on('close', (payload: { event?: { code?: number; reason?: string } }) => {
+    const code = typeof payload?.event?.code === 'number' ? payload.event.code : 1006;
+    const rawReason = payload?.event?.reason;
+    const reason =
+      typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '(none)';
+    lastWsClose = { code, reason };
+    notifyLastWsCloseListeners();
   });
 
   providerInstance = new HocuspocusProvider({
@@ -68,15 +111,35 @@ export function connectToServer(boardId: string): HocuspocusProvider {
 
   // Also set up on sync in case it wasn't ready yet
   providerInstance.on('sync', (isSynced: boolean) => {
-    if (isSynced && providerInstance && !awarenessInstance) {
-      setupAwareness(providerInstance);
+    if (isSynced) {
+      if (lastWsClose !== null) {
+        lastWsClose = null;
+        notifyLastWsCloseListeners();
+      }
+      if (providerInstance && !awarenessInstance) {
+        setupAwareness(providerInstance);
+      }
     }
   });
 
-  // Connect to the server
-  providerInstance.connect();
+  // Attach listeners to websocketProvider BEFORE initiating connection
+  providerInstance.attach();
+  void websocketInstance.connect();
 
   return providerInstance;
+}
+
+/**
+ * Trigger a WebSocket reconnect only when currently disconnected and not already retrying.
+ */
+export function reconnectIfDisconnected(): void {
+  if (!websocketInstance || !providerInstance || providerInstance.isSynced) return;
+  if (
+    websocketInstance.status === 'disconnected' &&
+    !websocketInstance.cancelWebsocketRetry
+  ) {
+    void websocketInstance.connect();
+  }
 }
 
 // Track known remote users to detect join/leave
@@ -327,4 +390,8 @@ export function disconnect(): void {
   }
   currentBoardId = null;
   awarenessInstance = null;
+  if (lastWsClose !== null) {
+    lastWsClose = null;
+    notifyLastWsCloseListeners();
+  }
 }

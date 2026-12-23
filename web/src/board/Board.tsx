@@ -6,7 +6,6 @@
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { nanoid } from 'nanoid';
 import { Canvas, createCoordinateUtils, zoomAtCursor, type Point } from '../canvas';
 import { Toolbar, type Tool, OrganizeAIButton } from '../toolbar';
 import { StickyNoteComponent } from '../objects/StickyNote';
@@ -19,9 +18,22 @@ import {
   useUndoRedo,
   getBoard,
 } from '../board';
-import { connectToServer, getConnectionStatus, getProvider, onConnectionStatusChange, updateCursorPosition, updateSelection, getRemotePresence, onAwarenessChange } from '../board/provider';
+import {
+  connectToServer,
+  getConnectionStatus,
+  getLastWsClose,
+  onConnectionStatusChange,
+  onLastWsCloseChange,
+  reconnectIfDisconnected,
+  updateCursorPosition,
+  updateSelection,
+  getRemotePresence,
+  onAwarenessChange,
+  type LastWsCloseInfo,
+} from '../board/provider';
 import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOfflineStateChange, forceSync } from '../board/offline';
-import { useColdStartBanner } from './coldStart';
+import { formatLastWsClose, useColdStartBanner } from './coldStart';
+import { generateBoardId } from './boardId';
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
@@ -38,7 +50,7 @@ export function Board() {
   // If no boardId (e.g., /board/new), generate one immediately without waiting for network
   useEffect(() => {
     if (needsGeneratedBoardId) {
-      const newId = nanoid(21);
+      const newId = generateBoardId();
       navigate(`/board/${newId}`, { replace: true });
     }
   }, [needsGeneratedBoardId, navigate]);
@@ -106,8 +118,9 @@ export function BoardView({ boardId }: { boardId: string }) {
     }
   }, []);
 
-  // Offline state
+  // Offline state & last WebSocket close details
   const [offlineState, setOfflineState] = useState(getOfflineState());
+  const [lastWsClose, setLastWsClose] = useState<LastWsCloseInfo | null>(() => getLastWsClose());
 
   // Connect to Hocuspocus server
   useEffect(() => {
@@ -118,10 +131,15 @@ export function BoardView({ boardId }: { boardId: string }) {
     // Set initial status
     setConnectionStatus(getConnectionStatus().status);
     setOfflineState(getOfflineState());
+    setLastWsClose(getLastWsClose());
 
     // Subscribe to status changes
     const unsubscribeStatus = onConnectionStatusChange((status) => {
       setConnectionStatus(status.status);
+    });
+
+    const unsubscribeLastClose = onLastWsCloseChange((info) => {
+      setLastWsClose(info);
     });
 
     // Subscribe to awareness changes
@@ -139,6 +157,7 @@ export function BoardView({ boardId }: { boardId: string }) {
 
     return () => {
       unsubscribeStatus();
+      unsubscribeLastClose();
       unsubscribeAwareness();
       unsubscribeOffline();
     };
@@ -339,15 +358,13 @@ export function BoardView({ boardId }: { boardId: string }) {
   );
 
   const handleRetryConnect = useCallback(() => {
-    const provider = getProvider();
-    if (provider && !provider.isSynced) {
-      provider.connect();
-    }
+    reconnectIfDisconnected();
   }, []);
 
   const coldStart = useColdStartBanner(connectionStatus === 'connected', {
     onRetryConnect: handleRetryConnect,
   });
+  const lastWsCloseText = formatLastWsClose(lastWsClose);
 
   // Resize handlers (top-level hooks; active resize state kept in ref so no hooks inside callbacks)
   const handleResizeMove = useCallback(
@@ -758,6 +775,7 @@ export function BoardView({ boardId }: { boardId: string }) {
                 <div><code>VITE_API_URL</code>: {coldStart.apiUrl}</div>
                 <div><code>VITE_WS_URL</code>: {coldStart.wsUrl}</div>
                 <div><code>Origin</code>: {coldStart.pageOrigin || 'unknown'}</div>
+                {lastWsCloseText && <div>{lastWsCloseText}</div>}
               </div>
             </details>
           </div>

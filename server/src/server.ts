@@ -35,10 +35,32 @@ export interface ServerHandle {
   close(): Promise<void>;
 }
 
-const BOARD_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
+export const BOARD_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
+
+export function validateBoardId(boardId: string): {
+  valid: boolean;
+  reason?: string;
+  length: number;
+} {
+  const length = boardId.length;
+  if (length < 8) {
+    return { valid: false, reason: "too short (min 8 chars)", length };
+  }
+  if (length > 64) {
+    return { valid: false, reason: "too long (max 64 chars)", length };
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(boardId)) {
+    return {
+      valid: false,
+      reason: "invalid characters (allowed: A-Z, a-z, 0-9, _, -)",
+      length,
+    };
+  }
+  return { valid: true, length };
+}
 
 export function isValidBoardId(boardId: string): boolean {
-  return BOARD_ID_REGEX.test(boardId);
+  return validateBoardId(boardId).valid;
 }
 
 /**
@@ -184,45 +206,70 @@ export async function startServer(
   const hocuspocus = new Hocuspocus({
     extensions: options.logger ? [] : [new Logger()],
     async onConnect(data) {
-      if (!isValidBoardId(data.documentName)) {
-        throw new Error(`Invalid board id: ${data.documentName}`);
+      const check = validateBoardId(data.documentName);
+      if (!check.valid) {
+        logger.error(
+          `[onConnect] Refused board id: boardIdLength=${check.length} reason="${check.reason}"`,
+        );
+        throw new Error(`Invalid board id: ${check.reason}`);
       }
-      logger.log(`Client connected to: ${data.documentName}`);
+      logger.log(
+        `[onConnect] Connected: boardId=${data.documentName} boardIdLength=${check.length}`,
+      );
     },
     async onLoadDocument(data) {
       const { documentName } = data;
-      if (!isValidBoardId(documentName)) {
-        throw new Error(`Invalid board id: ${documentName}`);
+      const check = validateBoardId(documentName);
+      if (!check.valid) {
+        logger.error(
+          `[onLoadDocument] Refused board id: boardIdLength=${check.length} reason="${check.reason}"`,
+        );
+        throw new Error(`Invalid board id: ${check.reason}`);
       }
 
-      logger.log(`Loading document: ${documentName}`);
+      logger.log(
+        `[onLoadDocument] Loading document: boardId=${documentName} boardIdLength=${check.length}`,
+      );
       const doc = new Y.Doc();
 
-      const storedUpdate = await options.storage.load(documentName);
+      let storedUpdate: Uint8Array | null;
+      try {
+        storedUpdate = await options.storage.load(documentName);
+      } catch (error) {
+        logger.error(
+          `[onLoadDocument] Storage load error: boardIdLength=${check.length} error=${(error as Error).message}`,
+        );
+        throw error;
+      }
+
       if (storedUpdate) {
         if (corruptBoards.has(documentName)) {
           logger.error(
-            `REFUSING connection: Board ${documentName} has corrupt stored data (${storedUpdate.length} bytes).`,
+            `[onLoadDocument] Refused corrupt document: boardIdLength=${check.length} bytes=${storedUpdate.length}`,
           );
           throw new Error(
-            `Board ${documentName} has corrupt data and cannot be loaded`,
+            `Board has corrupt data and cannot be loaded (length=${check.length})`,
           );
         }
 
         try {
           Y.applyUpdate(doc, storedUpdate);
-          logger.log(`Applied stored update for: ${documentName}`);
+          logger.log(
+            `[onLoadDocument] Applied stored update: boardId=${documentName} boardIdLength=${check.length} bytes=${storedUpdate.length}`,
+          );
         } catch (error) {
           logger.error(
-            `CORRUPT UPDATE: Board ${documentName} (${storedUpdate.length} bytes) failed to decode: ${(error as Error).message}`,
+            `[onLoadDocument] Corrupt stored update: boardIdLength=${check.length} bytes=${storedUpdate.length} error=${(error as Error).message}`,
           );
           corruptBoards.add(documentName);
           throw new Error(
-            `Board ${documentName} has corrupt stored data (${storedUpdate.length} bytes): ${(error as Error).message}`,
+            `Board has corrupt stored data (${storedUpdate.length} bytes): ${(error as Error).message}`,
           );
         }
       } else {
-        logger.log(`Created new document: ${documentName}`);
+        logger.log(
+          `[onLoadDocument] Created new document: boardId=${documentName} boardIdLength=${check.length}`,
+        );
       }
 
       return doc;
@@ -240,7 +287,15 @@ export async function startServer(
       logger.log(`Document changed: ${data.documentName}`);
     },
     async onDisconnect(data) {
-      logger.log(`Client disconnected from: ${data.documentName}`);
+      const connState = (
+        data.context as {
+          connState?: { closeCode?: number; closeReason?: string };
+        }
+      )?.connState;
+      const closeCode = connState?.closeCode ?? "unknown";
+      logger.log(
+        `[onDisconnect] Disconnected: boardId=${data.documentName} boardIdLength=${data.documentName.length} closeCode=${closeCode}`,
+      );
     },
   });
 
@@ -398,13 +453,16 @@ export async function startServer(
         >[0] & {
           on?: (event: string, listener: () => void) => void;
         };
+        const connState: { closeCode?: number; closeReason?: string } = {};
         const request = new Request(peer.request.url, {
           method: "GET",
           headers: peer.request.headers,
         });
-
-        const clientConnection = hocuspocus.handleConnection(ws, request);
+        const clientConnection = hocuspocus.handleConnection(ws, request, {
+          connState,
+        });
         peer.context._hocuspocus = clientConnection;
+        peer.context._connState = connState;
         ws.on?.("pong", () => {
           clientConnection.touch();
         });
@@ -416,6 +474,13 @@ export async function startServer(
         conn?.handleMessage(message.uint8Array());
       },
       close: (peer, event) => {
+        const connState = peer.context._connState as
+          | { closeCode?: number; closeReason?: string }
+          | undefined;
+        if (connState) {
+          connState.closeCode = event.code;
+          connState.closeReason = event.reason;
+        }
         const conn = peer.context._hocuspocus as
           | { handleClose(event?: { code?: number; reason?: string }): void }
           | undefined;
@@ -432,13 +497,14 @@ export async function startServer(
 
   httpServer.on("upgrade", async (req, socket, head) => {
     const parsedUrl = parse(req.url || "", true);
-    const pathname = parsedUrl.pathname || "";
+    const pathname = parsedUrl.pathname || "/";
+    const rawOrigin = req.headers.origin;
+    const originLabel = rawOrigin || "(none)";
 
-    const origin = req.headers.origin;
-    const originCheck = checkRequestOrigin(origin, allowedOrigins);
+    const originCheck = checkRequestOrigin(rawOrigin, allowedOrigins);
     if (originCheck.hasOrigin && !originCheck.allowed) {
       logger.error(
-        `Rejected WebSocket upgrade from disallowed origin: ${origin} (allowed: ${allowedOrigins.join(", ") || "none"})`,
+        `[WS upgrade] path=${pathname} origin=${originLabel} result=rejected reason="origin not allowed" allowed=[${allowedOrigins.join(", ") || "none"}]`,
       );
       socket.write(
         "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nOrigin not allowed",
@@ -447,11 +513,39 @@ export async function startServer(
       return;
     }
 
-    if (isWebSocketPath(pathname)) {
-      await wsAdapter.handleUpgrade(req, socket, head);
-    } else {
+    if (!isWebSocketPath(pathname)) {
+      logger.error(
+        `[WS upgrade] path=${pathname} origin=${originLabel} result=rejected reason="unsupported path"`,
+      );
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       socket.destroy();
+      return;
     }
+
+    const queryBoardId =
+      typeof parsedUrl.query.boardId === "string"
+        ? parsedUrl.query.boardId
+        : typeof parsedUrl.query.name === "string"
+          ? parsedUrl.query.name
+          : undefined;
+    if (queryBoardId !== undefined) {
+      const idCheck = validateBoardId(queryBoardId);
+      if (!idCheck.valid) {
+        logger.error(
+          `[WS upgrade] path=${pathname} origin=${originLabel} result=rejected reason="invalid board id: ${idCheck.reason}" boardIdLength=${idCheck.length}`,
+        );
+        socket.write(
+          "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nInvalid board id",
+        );
+        socket.destroy();
+        return;
+      }
+    }
+
+    logger.log(
+      `[WS upgrade] path=${pathname} origin=${originLabel} result=accepted`,
+    );
+    await wsAdapter.handleUpgrade(req, socket, head);
   });
 
   const requestedPort = options.port ?? 1234;

@@ -9,6 +9,13 @@ import * as Y from 'yjs';
 import { HocuspocusProvider } from '@hocuspocus/provider';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import type { BoardObject, StickyNote } from '../types';
+import {
+  WS_MAX_RETRY_DELAY_MS,
+  WS_RETRY_DELAY_MS,
+  connectToServer,
+  disconnect,
+  getLastWsClose,
+} from '../provider';
 
 // Simulated server-side persistence store (same as server/src/index.ts)
 const documentUpdates = new Map<string, Uint8Array>();
@@ -492,6 +499,44 @@ describe('Server Persistence Logic', () => {
         await cleanupProvider(provider2, doc2);
       }
     }, 20000);
+
+    it('connectToServer attaches provider, enforces >=2s backoff, syncs "-"/"_" board IDs, and records close info', async () => {
+      expect(WS_RETRY_DELAY_MS).toBeGreaterThanOrEqual(2000);
+      expect(WS_MAX_RETRY_DELAY_MS).toBe(5000);
+
+      const boardId = 'lzSsJflrcEsiHjD2UhAG_';
+      const clientProvider = connectToServer(boardId, serverUrl);
+      try {
+        expect(clientProvider.isAttached).toBe(true);
+        await new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Provider sync timeout')), 10_000);
+          if (clientProvider.isSynced) {
+            clearTimeout(timeout);
+            resolve();
+            return;
+          }
+          clientProvider.on('synced', (data: { state: boolean }) => {
+            if (data.state) {
+              clearTimeout(timeout);
+              resolve();
+            }
+          });
+        });
+        expect(clientProvider.isSynced).toBe(true);
+
+        // Simulate websocket close event and verify code/reason are captured
+        (
+          clientProvider.configuration.websocketProvider as unknown as {
+            emit: (event: string, payload: unknown) => void;
+          }
+        ).emit('close', {
+          event: { code: 1006, reason: 'network drop' },
+        });
+        expect(getLastWsClose()).toEqual({ code: 1006, reason: 'network drop' });
+      } finally {
+        disconnect();
+      }
+    }, 15000);
   });
 
   describe('State Restore After Disconnect', () => {

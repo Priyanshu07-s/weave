@@ -1,11 +1,11 @@
 import { useMemo } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
-import { nanoid } from 'nanoid'
 import { Board } from './board/Board'
+import { generateBoardId } from './board/boardId'
 import './App.css'
 
 function NewBoardRedirect() {
-  const boardId = useMemo(() => nanoid(21), [])
+  const boardId = useMemo(() => generateBoardId(), [])
   return <Navigate to={`/board/${boardId}`} replace />
 }
 

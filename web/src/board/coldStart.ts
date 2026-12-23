@@ -78,6 +78,19 @@ export function getWsUrl(overrideUrl?: string): string {
   return sanitizeUrlForDisplay(raw);
 }
 
+export interface LastWsCloseSummary {
+  code: number;
+  reason: string;
+}
+
+export function formatLastWsClose(
+  lastClose: LastWsCloseSummary | null | undefined
+): string | null {
+  if (!lastClose) return null;
+  const reason = lastClose.reason?.trim() || '(none)';
+  return `Last close: code ${lastClose.code}, reason ${reason}`;
+}
+
 export function getPageOrigin(overrideOrigin?: string): string {
   if (overrideOrigin !== undefined) return overrideOrigin;
   if (typeof window !== 'undefined' && window.location?.origin) {

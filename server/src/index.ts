@@ -5,6 +5,8 @@
 
 export {
   startServer,
+  BOARD_ID_REGEX,
+  validateBoardId,
   isValidBoardId,
   parseAllowedOrigins,
   isOriginAllowed,

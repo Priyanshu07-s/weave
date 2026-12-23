@@ -12,7 +12,14 @@ import { WebSocket } from 'ws';
 // Provide WebSocket global for HocuspocusProvider in Node Vitest environment
 (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = WebSocket;
 
-import { startServer, type BoardStorage, type ServerHandle } from '../server.js';
+import {
+  BOARD_ID_REGEX,
+  isValidBoardId,
+  startServer,
+  validateBoardId,
+  type BoardStorage,
+  type ServerHandle,
+} from '../server.js';
 import { startServer as startServerFromIndex } from '../index.js';
 
 function createMemoryStorage() {
@@ -344,5 +351,87 @@ describe('Server Startup & Endpoints (DI, no .env)', () => {
     const restoredObj = restored.getMap('objects').get('flush-1') as Y.Map<unknown> | undefined;
     expect(restoredObj?.get('text')).toBe('Must flush on close');
     restored.destroy();
+  });
+
+  it('connects and syncs a board id containing both "-" and "_" and logs lifecycle lines', async () => {
+    const logLines: string[] = [];
+    const errorLines: string[] = [];
+    const dashStorage = createMemoryStorage();
+    const logServer = await startServer({
+      port: 0,
+      storage: dashStorage.storage,
+      llm: {
+        baseUrl: 'http://mock-llm.local/v1',
+        apiKey: 'mock-key',
+        model: 'mock-model',
+      },
+      allowedOrigins: ['http://localhost:5173'],
+      logger: {
+        log: (...args: unknown[]) => logLines.push(args.map(String).join(' ')),
+        error: (...args: unknown[]) => errorLines.push(args.map(String).join(' ')),
+      },
+      storeDebounceMs: 60_000,
+    });
+
+    const boardId = 'lzSsJfl-rcEsi_HjD2Uh1';
+    const doc1 = new Y.Doc();
+    const doc2 = new Y.Doc();
+    const c1 = connectWsProvider(`ws://127.0.0.1:${logServer.port}/websocket`, boardId, doc1);
+    const c2 = connectWsProvider(`ws://127.0.0.1:${logServer.port}/websocket`, boardId, doc2);
+
+    try {
+      await Promise.all([waitForProviderSync(c1.provider), waitForProviderSync(c2.provider)]);
+
+      doc1.transact(() => {
+        const note = new Y.Map<unknown>();
+        note.set('text', 'Nanoid underscore & dash sync');
+        doc1.getMap('objects').set('obj-1', note);
+      });
+
+      await vi.waitFor(() => {
+        const synced = doc2.getMap('objects').get('obj-1') as Y.Map<unknown> | undefined;
+        expect(synced?.get('text')).toBe('Nanoid underscore & dash sync');
+      });
+    } finally {
+      await destroyProvider(c1.ws, c1.provider, doc1);
+      await destroyProvider(c2.ws, c2.provider, doc2);
+    }
+
+    await vi.waitFor(() => {
+      expect(logLines.some((l) => l.includes('[WS upgrade]') && l.includes('result=accepted'))).toBe(true);
+      expect(logLines.some((l) => l.includes('[onConnect]') && l.includes('boardIdLength=21'))).toBe(true);
+      expect(logLines.some((l) => l.includes('[onDisconnect]') && l.includes('closeCode='))).toBe(true);
+    });
+    expect(errorLines).toEqual([]);
+
+    await logServer.close();
+  });
+});
+
+describe('Board ID validation (^[A-Za-z0-9_-]{8,64}$)', () => {
+  it('accepts valid IDs including "-" and "_" between 8 and 64 chars', () => {
+    expect('lzSsJflrcEsiHjD2UhAG_').toMatch(BOARD_ID_REGEX);
+    expect(validateBoardId('lzSsJflrcEsiHjD2UhAG_')).toEqual({ valid: true, length: 21 });
+    expect(isValidBoardId('ab-cd_12')).toBe(true); // 8 chars min
+    expect(isValidBoardId('a'.repeat(64))).toBe(true); // 64 chars max
+    expect(isValidBoardId('a1b2c3d4e5f6g7h8')).toBe(true); // new 16-char client ID
+  });
+
+  it('rejects IDs that are too short, too long, or contain invalid characters', () => {
+    const tooShort = validateBoardId('abc_12-'); // 7 chars
+    expect(tooShort.valid).toBe(false);
+    expect(tooShort.length).toBe(7);
+    expect(tooShort.reason).toContain('too short');
+
+    const tooLong = validateBoardId('a'.repeat(65));
+    expect(tooLong.valid).toBe(false);
+    expect(tooLong.length).toBe(65);
+    expect(tooLong.reason).toContain('too long');
+
+    for (const bad of ['../invalid$board', 'has space_1', 'slash/id_123', 'query?id=123']) {
+      const res = validateBoardId(bad);
+      expect(res.valid).toBe(false);
+      expect(res.reason).toContain('invalid characters');
+    }
   });
 });

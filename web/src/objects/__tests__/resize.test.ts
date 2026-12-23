@@ -14,8 +14,11 @@ import { getBoard } from '../../board/doc';
 vi.mock('../../board/provider', () => ({
   connectToServer: vi.fn(),
   getConnectionStatus: vi.fn(() => ({ status: 'connected' })),
+  getLastWsClose: vi.fn(() => null),
   getProvider: vi.fn(() => ({ isSynced: true, connect: vi.fn() })),
   onConnectionStatusChange: vi.fn(() => () => {}),
+  onLastWsCloseChange: vi.fn(() => () => {}),
+  reconnectIfDisconnected: vi.fn(),
   updateCursorPosition: vi.fn(),
   updateSelection: vi.fn(),
   getRemotePresence: vi.fn(() => []),
