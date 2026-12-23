@@ -1,11 +1,14 @@
 /**
- * Server cold-start health polling and 60s diagnostic banner logic.
+ * Server health polling & connection diagnostics for the cold-start banner.
  * - Immediately and every 5s polls GET {VITE_API_URL}/health with a 5s timeout.
- * - Shows "Waking up the server (can take up to a minute)" during the first 60s.
- * - After 60s without WebSocket sync, diagnoses the reason:
- *   - "Cannot reach the server" if /health fails
- *   - "The server rejected this website (origin not allowed)" if /health succeeds
- *   along with VITE_API_URL and VITE_WS_URL in a collapsible Details view.
+ * - If /health returns 403 or a CORS/network error response, immediately shows:
+ *   "The server rejected this website address (origin not allowed)."
+ * - During the first 60s (when server is sleeping/booting), shows:
+ *   "Waking up the server (can take up to a minute)"
+ * - If /health succeeds (200 OK) but WebSocket does not sync after grace period, shows:
+ *   "Connected to the server, but the live connection failed"
+ * - If still timing out / unavailable past 60s, shows "Cannot reach the server".
+ * - Exposes VITE_API_URL, VITE_WS_URL, and page origin (no secrets) for collapsible Details.
  */
 
 import { useEffect, useState } from 'react';
@@ -14,21 +17,49 @@ export const COLD_START_BANNER_DELAY_MS = 3000;
 export const COLD_START_DIAGNOSTIC_MS = 60_000;
 export const COLD_START_POLL_INTERVAL_MS = 5000;
 export const COLD_START_HEALTH_TIMEOUT_MS = 5000;
+export const COLD_START_WS_GRACE_MS = 5000;
 
 export const COLD_START_WAKING_TEXT =
   'Waking up the server (can take up to a minute)';
-export const COLD_START_UNREACHABLE_TEXT = 'Cannot reach the server';
 export const COLD_START_ORIGIN_REJECTED_TEXT =
-  'The server rejected this website (origin not allowed)';
+  'The server rejected this website address (origin not allowed).';
+export const COLD_START_WS_FAILED_TEXT =
+  'Connected to the server, but the live connection failed';
+export const COLD_START_UNREACHABLE_TEXT = 'Cannot reach the server';
 
-export type ColdStartStatus = 'hidden' | 'waking' | 'unreachable' | 'origin_rejected';
+export type ColdStartStatus =
+  | 'hidden'
+  | 'waking'
+  | 'origin_rejected'
+  | 'ws_failed'
+  | 'unreachable';
+
+export type HealthPollOutcome =
+  | 'pending'
+  | 'ok'
+  | 'rejected'
+  | 'cors_or_network_error'
+  | 'unavailable'
+  | 'timeout';
 
 export interface ColdStartState {
   status: ColdStartStatus;
   message: string | null;
   apiUrl: string;
   wsUrl: string;
-  healthOk: boolean | null;
+  pageOrigin: string;
+  healthOutcome: HealthPollOutcome;
+}
+
+function sanitizeUrlForDisplay(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
 }
 
 export function getApiBaseUrl(overrideUrl?: string): string {
@@ -36,22 +67,30 @@ export function getApiBaseUrl(overrideUrl?: string): string {
     overrideUrl ??
     import.meta.env?.VITE_API_URL ??
     'http://localhost:1234';
-  return raw.replace(/\/+$/, '');
+  return sanitizeUrlForDisplay(raw);
 }
 
 export function getWsUrl(overrideUrl?: string): string {
-  return (
+  const raw =
     overrideUrl ??
     import.meta.env?.VITE_WS_URL ??
-    'ws://localhost:1234'
-  );
+    'ws://localhost:1234';
+  return sanitizeUrlForDisplay(raw);
 }
 
-export async function pingServerHealth(
+export function getPageOrigin(overrideOrigin?: string): string {
+  if (overrideOrigin !== undefined) return overrideOrigin;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return '';
+}
+
+export async function checkServerHealth(
   apiUrl?: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs: number = COLD_START_HEALTH_TIMEOUT_MS
-): Promise<boolean> {
+): Promise<HealthPollOutcome> {
   const url = `${getApiBaseUrl(apiUrl)}/health`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -60,21 +99,39 @@ export async function pingServerHealth(
       method: 'GET',
       signal: controller.signal,
     });
-    return res.ok;
-  } catch {
-    return false;
+    if (res.ok) return 'ok';
+    if (res.status === 403 || res.type === 'opaque') return 'rejected';
+    return 'unavailable';
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return 'timeout';
+    }
+    if (error instanceof Error && error.name === 'AbortError') {
+      return 'timeout';
+    }
+    return 'cors_or_network_error';
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
+export async function pingServerHealth(
+  apiUrl?: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs: number = COLD_START_HEALTH_TIMEOUT_MS
+): Promise<boolean> {
+  return (await checkServerHealth(apiUrl, fetchFn, timeoutMs)) === 'ok';
+}
+
 export interface ColdStartMonitorOptions {
   apiUrl?: string;
   wsUrl?: string;
+  pageOrigin?: string;
   bannerDelayMs?: number;
   diagnosticDelayMs?: number;
   pollIntervalMs?: number;
   healthTimeoutMs?: number;
+  wsGraceMs?: number;
   fetchFn?: typeof fetch;
   onRetryConnect?: () => void;
   onStateChange: (state: ColdStartState) => void;
@@ -86,7 +143,7 @@ export interface ColdStartMonitorHandle {
 }
 
 /**
- * Starts health polling and timed cold-start / origin-rejection diagnostics.
+ * Starts /health polling (every 5s, 5s timeout) and connection diagnostics.
  */
 export function startColdStartMonitor(
   isInitiallySynced: boolean,
@@ -94,20 +151,24 @@ export function startColdStartMonitor(
 ): ColdStartMonitorHandle {
   const apiUrl = getApiBaseUrl(options.apiUrl);
   const wsUrl = getWsUrl(options.wsUrl);
+  const pageOrigin = getPageOrigin(options.pageOrigin);
   const bannerDelayMs = options.bannerDelayMs ?? COLD_START_BANNER_DELAY_MS;
   const diagnosticDelayMs = options.diagnosticDelayMs ?? COLD_START_DIAGNOSTIC_MS;
   const pollIntervalMs = options.pollIntervalMs ?? COLD_START_POLL_INTERVAL_MS;
   const healthTimeoutMs = options.healthTimeoutMs ?? COLD_START_HEALTH_TIMEOUT_MS;
+  const wsGraceMs = options.wsGraceMs ?? COLD_START_WS_GRACE_MS;
   const fetchFn = options.fetchFn ?? fetch;
 
   const startedAt = Date.now();
   let stopped = false;
   let synced = isInitiallySynced;
-  let healthOk: boolean | null = null;
+  let healthOutcome: HealthPollOutcome = 'pending';
+  let firstHealthOkAt: number | null = null;
   let lastKey = '';
 
   let bannerTimer: ReturnType<typeof setTimeout> | null = null;
   let diagnosticTimer: ReturnType<typeof setTimeout> | null = null;
+  let wsGraceTimer: ReturnType<typeof setTimeout> | null = null;
   let pollInterval: ReturnType<typeof setInterval> | null = null;
 
   const clearTimers = () => {
@@ -119,6 +180,10 @@ export function startColdStartMonitor(
       clearTimeout(diagnosticTimer);
       diagnosticTimer = null;
     }
+    if (wsGraceTimer !== null) {
+      clearTimeout(wsGraceTimer);
+      wsGraceTimer = null;
+    }
     if (pollInterval !== null) {
       clearInterval(pollInterval);
       pollInterval = null;
@@ -127,43 +192,81 @@ export function startColdStartMonitor(
 
   const computeState = (): ColdStartState => {
     if (synced) {
-      return { status: 'hidden', message: null, apiUrl, wsUrl, healthOk };
+      return {
+        status: 'hidden',
+        message: null,
+        apiUrl,
+        wsUrl,
+        pageOrigin,
+        healthOutcome,
+      };
     }
+
+    // Never claim "Waking up the server" when the server is refusing our origin
+    if (healthOutcome === 'rejected' || healthOutcome === 'cors_or_network_error') {
+      return {
+        status: 'origin_rejected',
+        message: COLD_START_ORIGIN_REJECTED_TEXT,
+        apiUrl,
+        wsUrl,
+        pageOrigin,
+        healthOutcome,
+      };
+    }
+
     const elapsed = Date.now() - startedAt;
-    if (elapsed < bannerDelayMs) {
-      return { status: 'hidden', message: null, apiUrl, wsUrl, healthOk };
+
+    // /health responded 200 OK, but WebSocket failed to connect past grace or 60s
+    if (healthOutcome === 'ok') {
+      const okElapsed = firstHealthOkAt !== null ? Date.now() - firstHealthOkAt : 0;
+      if (okElapsed >= wsGraceMs || elapsed >= diagnosticDelayMs) {
+        return {
+          status: 'ws_failed',
+          message: COLD_START_WS_FAILED_TEXT,
+          apiUrl,
+          wsUrl,
+          pageOrigin,
+          healthOutcome,
+        };
+      }
     }
+
+    if (elapsed < bannerDelayMs) {
+      return {
+        status: 'hidden',
+        message: null,
+        apiUrl,
+        wsUrl,
+        pageOrigin,
+        healthOutcome,
+      };
+    }
+
     if (elapsed < diagnosticDelayMs) {
       return {
         status: 'waking',
         message: COLD_START_WAKING_TEXT,
         apiUrl,
         wsUrl,
-        healthOk,
+        pageOrigin,
+        healthOutcome,
       };
     }
-    if (healthOk === true) {
-      return {
-        status: 'origin_rejected',
-        message: COLD_START_ORIGIN_REJECTED_TEXT,
-        apiUrl,
-        wsUrl,
-        healthOk,
-      };
-    }
+
     return {
       status: 'unreachable',
       message: COLD_START_UNREACHABLE_TEXT,
       apiUrl,
       wsUrl,
-      healthOk,
+      pageOrigin,
+      healthOutcome,
     };
   };
 
   const emitIfChanged = () => {
     if (stopped) return;
     const next = computeState();
-    const key = `${next.status}|${next.message ?? ''}|${String(next.healthOk)}`;
+    const key = `${next.status}|${next.message ?? ''}|${next.healthOutcome}`;
     if (key !== lastKey) {
       lastKey = key;
       options.onStateChange(next);
@@ -172,14 +275,30 @@ export function startColdStartMonitor(
 
   const runHealthPoll = () => {
     if (stopped || synced) return;
-    void pingServerHealth(apiUrl, fetchFn, healthTimeoutMs).then((ok) => {
+    void checkServerHealth(apiUrl, fetchFn, healthTimeoutMs).then((outcome) => {
       if (stopped || synced) return;
-      healthOk = ok;
+      healthOutcome = outcome;
+      if (outcome === 'ok') {
+        if (firstHealthOkAt === null) {
+          firstHealthOkAt = Date.now();
+          if (wsGraceTimer === null) {
+            wsGraceTimer = setTimeout(() => {
+              wsGraceTimer = null;
+              emitIfChanged();
+            }, wsGraceMs);
+          }
+        }
+      } else {
+        firstHealthOkAt = null;
+        if (wsGraceTimer !== null) {
+          clearTimeout(wsGraceTimer);
+          wsGraceTimer = null;
+        }
+      }
       emitIfChanged();
     });
   };
 
-  // Emit initial hidden state so URLs are populated cleanly
   emitIfChanged();
 
   if (!synced) {
@@ -224,12 +343,14 @@ export function useColdStartBanner(
 ): ColdStartState {
   const apiUrl = getApiBaseUrl(options.apiUrl);
   const wsUrl = getWsUrl(options.wsUrl);
+  const pageOrigin = getPageOrigin(options.pageOrigin);
   const [state, setState] = useState<ColdStartState>({
     status: 'hidden',
     message: null,
     apiUrl,
     wsUrl,
-    healthOk: null,
+    pageOrigin,
+    healthOutcome: 'pending',
   });
 
   useEffect(() => {
@@ -237,7 +358,14 @@ export function useColdStartBanner(
       setState((prev) =>
         prev.status === 'hidden'
           ? prev
-          : { status: 'hidden', message: null, apiUrl, wsUrl, healthOk: prev.healthOk }
+          : {
+              status: 'hidden',
+              message: null,
+              apiUrl,
+              wsUrl,
+              pageOrigin,
+              healthOutcome: prev.healthOutcome,
+            }
       );
       return;
     }
@@ -245,10 +373,12 @@ export function useColdStartBanner(
     const handle = startColdStartMonitor(false, {
       apiUrl,
       wsUrl,
+      pageOrigin,
       bannerDelayMs: options.bannerDelayMs,
       diagnosticDelayMs: options.diagnosticDelayMs,
       pollIntervalMs: options.pollIntervalMs,
       healthTimeoutMs: options.healthTimeoutMs,
+      wsGraceMs: options.wsGraceMs,
       fetchFn: options.fetchFn,
       onRetryConnect: options.onRetryConnect,
       onStateChange: setState,
@@ -261,10 +391,12 @@ export function useColdStartBanner(
     isSynced,
     apiUrl,
     wsUrl,
+    pageOrigin,
     options.bannerDelayMs,
     options.diagnosticDelayMs,
     options.pollIntervalMs,
     options.healthTimeoutMs,
+    options.wsGraceMs,
   ]);
 
   return state;

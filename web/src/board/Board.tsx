@@ -752,15 +752,14 @@ export function BoardView({ boardId }: { boardId: string }) {
               <span className="cold-start-spinner" aria-hidden="true" />
             )}
             <span>{coldStart.message}</span>
-            {(coldStart.status === 'unreachable' || coldStart.status === 'origin_rejected') && (
-              <details className="cold-start-details">
-                <summary>Details</summary>
-                <div className="cold-start-urls">
-                  <div><code>VITE_API_URL</code>: {coldStart.apiUrl}</div>
-                  <div><code>VITE_WS_URL</code>: {coldStart.wsUrl}</div>
-                </div>
-              </details>
-            )}
+            <details className="cold-start-details">
+              <summary>Details</summary>
+              <div className="cold-start-urls">
+                <div><code>VITE_API_URL</code>: {coldStart.apiUrl}</div>
+                <div><code>VITE_WS_URL</code>: {coldStart.wsUrl}</div>
+                <div><code>Origin</code>: {coldStart.pageOrigin || 'unknown'}</div>
+              </div>
+            </details>
           </div>
         </div>
       )}

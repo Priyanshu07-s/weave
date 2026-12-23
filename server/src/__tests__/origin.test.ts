@@ -50,15 +50,16 @@ describe('ALLOWED_ORIGINS parsing and matching', () => {
     expect(isOriginAllowed('https://weave.example.com/', list)).toBe(true);
   });
 
-  it('matches whole-origin wildcard patterns like https://weave-*.vercel.app and rejects mismatches', () => {
-    const list = parseAllowedOrigins('https://weave-*.vercel.app');
-    expect(isOriginAllowed('https://weave-git-main-team.vercel.app', list)).toBe(true);
-    expect(isOriginAllowed('https://weave-123.vercel.app/', list)).toBe(true);
-    // Must match whole origin and not cross path slashes or extra domains
-    expect(isOriginAllowed('https://other-weave-123.vercel.app', list)).toBe(false);
-    expect(isOriginAllowed('https://weave-123.vercel.app.evil.com', list)).toBe(false);
+  it('matches whole-origin wildcard patterns like https://weave-*-myself-f31e.vercel.app and rejects mismatches', () => {
+    const list = parseAllowedOrigins('https://weave-*-myself-f31e.vercel.app');
+    expect(isOriginAllowed('https://weave-git-main-myself-f31e.vercel.app', list)).toBe(true);
+    expect(isOriginAllowed('https://weave-abc123-myself-f31e.vercel.app/', list)).toBe(true);
+    // Must match whole origin and not cross path slashes, query params, or extra domains
+    expect(isOriginAllowed('https://other-weave-123-myself-f31e.vercel.app', list)).toBe(false);
+    expect(isOriginAllowed('https://weave-123-myself-f31e.vercel.app.evil.com', list)).toBe(false);
     expect(isOriginAllowed('https://weave-evil.com/.vercel.app', list)).toBe(false);
-    expect(isOriginAllowed('http://weave-123.vercel.app', list)).toBe(false);
+    expect(isOriginAllowed('https://weave-evil.com?-myself-f31e.vercel.app', list)).toBe(false);
+    expect(isOriginAllowed('http://weave-123-myself-f31e.vercel.app', list)).toBe(false);
   });
 
   it('never matches plain "*" even if passed directly in array', () => {

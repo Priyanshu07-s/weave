@@ -90,7 +90,7 @@ function matchOriginPattern(normalizedOrigin: string, pattern: string): boolean 
     pattern
       .split("*")
       .map((segment) => escapeRegex(segment))
-      .join("[^/]*") +
+      .join("[^/?#]*") +
     "$";
   return new RegExp(regexSource).test(normalizedOrigin);
 }
