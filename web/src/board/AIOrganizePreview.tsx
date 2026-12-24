@@ -8,6 +8,7 @@
 import { useMemo } from 'react';
 import type { StickyNote } from './types';
 import type { OrganizeLayoutResult } from './organizeLayout';
+import { getRenderObjectColor, type Theme } from '../theme';
 
 export interface AIColumn {
   title: string;
@@ -17,6 +18,7 @@ export interface AIColumn {
 export interface AIOrganizePreviewProps {
   layout: OrganizeLayoutResult;
   stickyNotes: StickyNote[];
+  theme?: Theme;
   onDiscard: () => void;
 }
 
@@ -36,6 +38,7 @@ const COLUMN_COLORS = [
 export function AIOrganizePreview({
   layout,
   stickyNotes,
+  theme = 'light',
   onDiscard,
 }: AIOrganizePreviewProps) {
   const noteMap = useMemo(() => {
@@ -54,13 +57,14 @@ export function AIOrganizePreview({
         y={layout.bounds.y - 10000}
         width={layout.bounds.w + 20000}
         height={layout.bounds.h + 20000}
-        fill="rgba(0,0,0,0.12)"
+        style={{ fill: 'var(--preview-backdrop)' }}
         pointerEvents="all"
         onClick={onDiscard}
       />
 
       {layout.columns.map((col, colIndex) => {
-        const color = COLUMN_COLORS[colIndex % COLUMN_COLORS.length];
+        const baseColor = COLUMN_COLORS[colIndex % COLUMN_COLORS.length];
+        const color = getRenderObjectColor(baseColor, theme);
         return (
           <g key={`${colIndex}-${col.title}`}>
             {/* Column dashed container */}
@@ -70,11 +74,13 @@ export function AIOrganizePreview({
               width={col.w}
               height={col.h}
               rx={12}
-              fill="rgba(255,255,255,0.92)"
               stroke={color}
               strokeWidth={2}
               strokeDasharray="8,4"
-              filter="drop-shadow(0 8px 24px rgba(0,0,0,0.12))"
+              style={{
+                fill: 'var(--preview-column-bg)',
+                filter: 'drop-shadow(0 8px 24px rgba(0,0,0,0.18))',
+              }}
             />
 
             {/* Column title header box */}
@@ -137,20 +143,23 @@ export function AIOrganizePreview({
               return (
                 <g key={placedNote.id} transform={`translate(${placedNote.x}, ${placedNote.y})`}>
                   <rect
+                    className="sticky-note-surface"
                     x={0}
                     y={0}
                     width={placedNote.w}
                     height={placedNote.h}
                     rx={4}
                     fill={sourceNote.color}
-                    opacity={0.75}
-                    stroke="rgba(0,0,0,0.12)"
+                    opacity={0.82}
                     strokeWidth={1}
-                    filter="drop-shadow(0 2px 8px rgba(0,0,0,0.08))"
+                    style={{
+                      stroke: 'var(--preview-note-stroke)',
+                      filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.12))',
+                    }}
                   />
                   <path
                     d={`M${Math.max(0, placedNote.w - 16)} 0 L${placedNote.w} 0 L${placedNote.w} 16 Z`}
-                    fill="rgba(0,0,0,0.05)"
+                    style={{ fill: 'var(--preview-note-fold)' }}
                   />
                   <foreignObject
                     x={12}
@@ -163,7 +172,7 @@ export function AIOrganizePreview({
                       style={{
                         fontSize: '13px',
                         lineHeight: '1.4',
-                        color: 'rgba(0,0,0,0.8)',
+                        color: 'var(--sticky-text)',
                         fontFamily: 'system-ui, -apple-system, sans-serif',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-word',
@@ -206,14 +215,14 @@ export function AIOrganizeActionBar({ onAccept, onDiscard }: AIOrganizeActionBar
         alignItems: 'center',
         gap: '12px',
         padding: '10px 16px',
-        background: 'rgba(255, 255, 255, 0.96)',
-        border: '1px solid #e0e0e0',
+        background: 'var(--action-bar-bg)',
+        border: '1px solid var(--border-color)',
         borderRadius: '12px',
-        boxShadow: '0 8px 28px rgba(0, 0, 0, 0.16)',
+        boxShadow: 'var(--shadow-md)',
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
     >
-      <span style={{ fontSize: '13px', color: '#444', fontWeight: 500 }}>
+      <span style={{ fontSize: '13px', color: 'var(--text-primary)', fontWeight: 500 }}>
         Preview AI layout
       </span>
       <button
@@ -222,9 +231,9 @@ export function AIOrganizeActionBar({ onAccept, onDiscard }: AIOrganizeActionBar
         style={{
           padding: '8px 16px',
           borderRadius: '8px',
-          border: '1px solid #ddd',
-          background: 'white',
-          color: '#555',
+          border: '1px solid var(--border-input)',
+          background: 'var(--bg-surface-elevated)',
+          color: 'var(--text-primary)',
           fontSize: '13px',
           fontWeight: 500,
           cursor: 'pointer',
@@ -239,8 +248,8 @@ export function AIOrganizeActionBar({ onAccept, onDiscard }: AIOrganizeActionBar
           padding: '8px 16px',
           borderRadius: '8px',
           border: 'none',
-          background: '#1F9A83',
-          color: 'white',
+          background: 'var(--accent-bg)',
+          color: 'var(--accent-on-bg)',
           fontSize: '13px',
           fontWeight: 600,
           cursor: 'pointer',

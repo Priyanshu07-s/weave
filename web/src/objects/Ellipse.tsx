@@ -6,11 +6,13 @@
 import { useState, useCallback } from 'react';
 import type { Ellipse } from '../board/types';
 import { ResizeHandles, type ResizeHandle } from './ResizeHandles';
+import { getRenderObjectColor, type Theme } from '../theme';
 
 interface ShapeProps {
   shape: Ellipse;
   isSelected: boolean;
   scale?: number;
+  theme?: Theme;
   onSelect: (id: string) => void;
   onDragStart: (id: string, clientX: number, clientY: number) => void;
   onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: ResizeHandle) => void;
@@ -23,6 +25,7 @@ export function EllipseComponent({
   shape,
   isSelected,
   scale = 1,
+  theme = 'light',
   onSelect,
   onDragStart,
   onResizeStart,
@@ -88,9 +91,10 @@ export function EllipseComponent({
   // Selection highlight
   const selectionStyle = isSelected
     ? {
-        filter: 'drop-shadow(0 0 0 2px #1F9A83) drop-shadow(0 0 0 4px white)',
+        filter: 'drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 0 0 4px var(--selection-halo-bg))',
       }
     : {};
+  const strokeColor = getRenderObjectColor(shape.color, theme);
 
   // Render resize handles at all 4 corners (using bounding box)
   const renderResizeHandles = () => {
@@ -120,7 +124,7 @@ export function EllipseComponent({
         rx={shape.w / 2}
         ry={shape.h / 2}
         fill={editFill === 'transparent' ? 'none' : editFill}
-        stroke={shape.color}
+        stroke={strokeColor}
         strokeWidth={editStrokeWidth}
       />
 
@@ -136,10 +140,11 @@ export function EllipseComponent({
           <div
             style={{
               padding: '8px',
-              background: 'white',
-              border: '1px solid #ddd',
+              background: 'var(--bg-surface-elevated)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border-color)',
               borderRadius: '4px',
-              boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+              boxShadow: 'var(--shadow-md)',
               fontFamily: 'system-ui, -apple-system, sans-serif',
               fontSize: '13px',
             }}
@@ -155,7 +160,9 @@ export function EllipseComponent({
                 style={{
                   width: '100%',
                   padding: '4px 8px',
-                  border: '1px solid #ddd',
+                  background: 'var(--bg-input)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-input)',
                   borderRadius: '4px',
                   fontSize: '13px',
                 }}
@@ -170,7 +177,7 @@ export function EllipseComponent({
                 style={{
                   width: '40px',
                   height: '28px',
-                  border: '1px solid #ddd',
+                  border: '1px solid var(--border-input)',
                   borderRadius: '4px',
                   cursor: 'pointer',
                 }}

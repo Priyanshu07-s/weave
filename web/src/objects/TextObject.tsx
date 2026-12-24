@@ -7,12 +7,14 @@ import { useRef, useState, useCallback } from 'react';
 import { getBoard } from '../board';
 import type { TextObject } from '../board/types';
 import { ResizeHandles, type ResizeHandle } from './ResizeHandles';
+import { getRenderObjectColor, type Theme } from '../theme';
 
 interface TextObjectProps {
   textObj: TextObject;
   boardId: string;
   isSelected: boolean;
   scale?: number;
+  theme?: Theme;
   onSelect: (id: string) => void;
   onDragStart: (id: string, clientX: number, clientY: number) => void;
   onResizeStart: (id: string, clientX: number, clientY: number, startW: number, startH: number, handle: ResizeHandle) => void;
@@ -26,6 +28,7 @@ export function TextObjectComponent({
   boardId,
   isSelected,
   scale = 1,
+  theme = 'light',
   onSelect,
   onDragStart,
   onResizeStart,
@@ -115,9 +118,11 @@ export function TextObjectComponent({
   // Selection highlight
   const selectionStyle = isSelected
     ? {
-        filter: 'drop-shadow(0 0 0 2px #1F9A83) drop-shadow(0 0 0 4px white)',
+        filter: 'drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 0 0 4px var(--selection-halo-bg))',
       }
     : {};
+  const displayColor = getRenderObjectColor(textObj.color, theme);
+  const displayEditColor = getRenderObjectColor(editColor, theme);
 
   // Render resize handles at all 4 corners
   const renderResizeHandles = () => {
@@ -173,11 +178,11 @@ export function TextObjectComponent({
               fontFamily: editFontFamily,
               fontSize: `${editFontSize}px`,
               lineHeight: '1.4',
-              background: 'rgba(255,255,255,0.9)',
+              background: 'var(--text-edit-bg)',
               outline: 'none',
-              color: editColor,
+              color: displayEditColor,
               boxSizing: 'border-box',
-              border: '1px solid #1F9A83',
+              border: '1px solid var(--accent)',
               borderRadius: '4px',
             }}
             spellCheck={false}
@@ -201,7 +206,7 @@ export function TextObjectComponent({
                 fontFamily: textObj.fontFamily,
                 fontSize: `${textObj.fontSize}px`,
                 lineHeight: '1.4',
-                color: textObj.color,
+                color: displayColor,
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
                 overflow: 'hidden',

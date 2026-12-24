@@ -75,9 +75,11 @@ export function ResizeHandles({
               width={handleSize}
               height={handleSize}
               rx={2 / safeScale}
-              fill="#1F9A83"
-              stroke="#ffffff"
               strokeWidth={strokeWidth}
+              style={{
+                fill: 'var(--accent)',
+                stroke: 'var(--selection-halo-bg)',
+              }}
             />
           </g>
         );

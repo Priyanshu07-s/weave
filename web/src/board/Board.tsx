@@ -34,6 +34,7 @@ import {
 import { initOfflinePersistence, initOnlineDetection, getOfflineState, onOfflineStateChange, forceSync } from '../board/offline';
 import { formatLastWsClose, useColdStartBanner } from './coldStart';
 import { generateBoardId } from './boardId';
+import { useTheme } from '../theme';
 import { RemoteCursor, RemoteSelectionHighlight } from './RemoteCursor';
 import { AvatarStack } from './AvatarStack';
 import { getOrPromptDisplayName } from './user';
@@ -65,6 +66,7 @@ export function Board() {
 export function BoardView({ boardId }: { boardId: string }) {
 
   const [activeTool, setActiveTool] = useState<Tool>('select');
+  const { theme, toggleTheme } = useTheme();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedColor, setSelectedColor] = useState<string>('#1F9A83');
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
@@ -675,7 +677,7 @@ export function BoardView({ boardId }: { boardId: string }) {
       style={{
         position: 'fixed',
         top: 0, left: 0, right: 0, bottom: 0,
-        background: 'rgba(0, 0, 0, 0.5)',
+        background: 'var(--bg-overlay)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -685,14 +687,18 @@ export function BoardView({ boardId }: { boardId: string }) {
       onClick={(e) => { if (e.target === e.currentTarget) handleNameSave(); }}
     >
       <div style={{
-        background: 'white',
+        background: 'var(--bg-surface-elevated)',
+        color: 'var(--text-primary)',
         padding: '24px',
         borderRadius: '12px',
-        boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
+        border: '1px solid var(--border-color)',
+        boxShadow: 'var(--shadow-lg)',
         minWidth: '320px',
         maxWidth: '90vw',
       } as React.CSSProperties}>
-        <h2 style={{ margin: '0 0 16px', fontSize: '18px', fontWeight: 600 }}>Enter your display name</h2>
+        <h2 style={{ margin: '0 0 16px', fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)' }}>
+          Enter your display name
+        </h2>
         <input
           type="text"
           id="weave-name-input"
@@ -701,7 +707,9 @@ export function BoardView({ boardId }: { boardId: string }) {
             width: '100%',
             padding: '10px 12px',
             fontSize: '16px',
-            border: '1px solid #ddd',
+            background: 'var(--bg-input)',
+            color: 'var(--text-primary)',
+            border: '1px solid var(--border-input)',
             borderRadius: '8px',
             boxSizing: 'border-box',
             outline: 'none',
@@ -716,8 +724,8 @@ export function BoardView({ boardId }: { boardId: string }) {
             onClick={handleNameSave}
             style={{
               padding: '10px 20px',
-              background: '#1F9A83',
-              color: 'white',
+              background: 'var(--accent-bg)',
+              color: 'var(--accent-on-bg)',
               border: 'none',
               borderRadius: '8px',
               fontSize: '14px',
@@ -733,7 +741,7 @@ export function BoardView({ boardId }: { boardId: string }) {
   ) : null;
 
   return (
-    <div className="board" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <div className="board" style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg-page)', color: 'var(--text-primary)' }}>
       {nameModal}
       <Toolbar
         activeTool={activeTool}
@@ -745,6 +753,8 @@ export function BoardView({ boardId }: { boardId: string }) {
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onZoomReset={handleZoomReset}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       >
         <AvatarStack users={avatarUsers} maxVisible={5} size={28} />
         <OrganizeAIButton
@@ -806,6 +816,7 @@ export function BoardView({ boardId }: { boardId: string }) {
                   color={presence.user.color}
                   name={presence.user.name}
                   scale={transform.scale}
+                  theme={theme}
                 />
               );
             })
@@ -834,6 +845,7 @@ export function BoardView({ boardId }: { boardId: string }) {
                     shape={obj as import('../board/types').Rectangle}
                     isSelected={selectedId === obj.id}
                     scale={transform.scale}
+                    theme={theme}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}
@@ -846,6 +858,7 @@ export function BoardView({ boardId }: { boardId: string }) {
                     shape={obj as import('../board/types').Ellipse}
                     isSelected={selectedId === obj.id}
                     scale={transform.scale}
+                    theme={theme}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}
@@ -859,6 +872,7 @@ export function BoardView({ boardId }: { boardId: string }) {
                     boardId={boardId}
                     isSelected={selectedId === obj.id}
                     scale={transform.scale}
+                    theme={theme}
                     onSelect={handleSelect}
                     onDragStart={handleDragStart}
                     onResizeStart={handleResizeStart}
@@ -879,6 +893,7 @@ export function BoardView({ boardId }: { boardId: string }) {
               color={presence.user.color}
               lightColor={presence.user.lightColor}
               scale={transform.scale}
+              theme={theme}
             />
           ))}
 
@@ -887,6 +902,7 @@ export function BoardView({ boardId }: { boardId: string }) {
             <AIOrganizePreview
               layout={aiPreviewLayout}
               stickyNotes={stickyNotes}
+              theme={theme}
               onDiscard={handleDiscardAIPreview}
             />
           )}
@@ -898,7 +914,7 @@ export function BoardView({ boardId }: { boardId: string }) {
           />
         )}
       </div>
-      <div className="board-status" style={{ padding: '8px 16px', fontSize: '12px', color: '#666', borderTop: '1px solid #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+      <div className="board-status" style={{ padding: '8px 16px', fontSize: '12px', color: 'var(--text-secondary)', borderTop: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap' }}>
           <span>Objects: {objects.length}</span>
           <span>Zoom: {Math.round(transform.scale * 100)}%</span>
@@ -908,30 +924,30 @@ export function BoardView({ boardId }: { boardId: string }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {/* Unified Connection + Offline Status */}
           {!offlineState.isOnline ? (
-            <span style={{ color: '#FF6B6B', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <span style={{ color: 'var(--danger)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span>●</span> Offline
             </span>
           ) : connectionStatus === 'connecting' ? (
-            <span style={{ color: '#F0A500', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <span style={{ color: 'var(--warning)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span>◐</span> Connecting...
             </span>
           ) : connectionStatus === 'connected' && offlineState.isSyncing ? (
-            <span style={{ color: '#F0A500', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <span style={{ color: 'var(--warning)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span>◐</span> Syncing...
             </span>
           ) : connectionStatus === 'connected' && !offlineState.isSyncing ? (
             <>
-              <span style={{ color: '#1F9A83', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ color: 'var(--accent)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <span>●</span> Connected
               </span>
               {offlineState.lastSynced && (
-                <span style={{ color: '#1F9A83', fontSize: '11px' }}>
+                <span style={{ color: 'var(--accent)', fontSize: '11px' }}>
                   Last synced: {new Date(offlineState.lastSynced).toLocaleTimeString()}
                 </span>
               )}
             </>
           ) : (
-            <span style={{ color: '#1F9A83', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <span style={{ color: 'var(--accent)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span>●</span> Connected
             </span>
           )}
@@ -942,8 +958,8 @@ export function BoardView({ boardId }: { boardId: string }) {
               style={{
                 padding: '4px 8px',
                 fontSize: '11px',
-                background: '#1F9A83',
-                color: 'white',
+                background: 'var(--accent-bg)',
+                color: 'var(--accent-on-bg)',
                 border: 'none',
                 borderRadius: '4px',
                 cursor: offlineState.isSyncing ? 'not-allowed' : 'pointer',

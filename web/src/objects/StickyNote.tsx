@@ -144,7 +144,7 @@ export function StickyNoteComponent({
             lineHeight: '1.5',
             background: 'transparent',
             outline: 'none',
-            color: '#1B2B28',
+            color: 'var(--sticky-text)',
             boxSizing: 'border-box',
           }}
           spellCheck={false}
@@ -156,7 +156,7 @@ export function StickyNoteComponent({
   // Selection highlight
   const selectionStyle = isSelected
     ? {
-        filter: 'drop-shadow(0 0 0 2px #1F9A83) drop-shadow(0 0 0 4px white)',
+        filter: 'drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 0 0 4px var(--selection-halo-bg))',
       }
     : {};
 
@@ -183,27 +183,38 @@ export function StickyNoteComponent({
     >
       {/* Sticky note background */}
       <rect
+        className="sticky-note-surface"
         x={0}
         y={0}
         width={note.w}
         height={note.h}
         rx={4}
         fill={noteColor}
-        stroke="#E0E0E0"
         strokeWidth={1}
-        style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.1)' }}
+        style={{
+          stroke: 'var(--sticky-stroke)',
+          filter: 'drop-shadow(var(--shadow-note))',
+        }}
       />
       {/* Top bar with color picker (on hover) */}
-      <rect x={0} y={0} width={note.w} height={28} rx={4} ry={0} fill="rgba(0,0,0,0.03)" />
+      <rect
+        x={0}
+        y={0}
+        width={note.w}
+        height={28}
+        rx={4}
+        ry={0}
+        style={{ fill: 'var(--sticky-header-overlay)' }}
+      />
       {/* Color indicator dot */}
       <circle
+        className="sticky-note-surface"
         cx={12}
         cy={14}
         r={6}
         fill={noteColor}
-        stroke="white"
         strokeWidth={2}
-        style={{ cursor: 'pointer' }}
+        style={{ cursor: 'pointer', stroke: 'var(--avatar-ring)' }}
         onClick={(e) => {
           e.stopPropagation();
           const currentIndex = COLORS.indexOf(noteColor);
@@ -221,9 +232,15 @@ export function StickyNoteComponent({
           }}
           style={{ cursor: 'pointer' }}
         >
-          <circle cx={12} cy={12} r={10} fill="rgba(255,255,255,0.9)" stroke="#FF6B6B" strokeWidth={1} />
-          <line x1={8} y1={8} x2={16} y2={16} stroke="#FF6B6B" strokeWidth={2} strokeLinecap="round" />
-          <line x1={16} y1={8} x2={8} y2={16} stroke="#FF6B6B" strokeWidth={2} strokeLinecap="round" />
+          <circle
+            cx={12}
+            cy={12}
+            r={10}
+            strokeWidth={1}
+            style={{ fill: 'var(--sticky-delete-bg)', stroke: 'var(--danger)' }}
+          />
+          <line x1={8} y1={8} x2={16} y2={16} strokeWidth={2} strokeLinecap="round" style={{ stroke: 'var(--danger)' }} />
+          <line x1={16} y1={8} x2={8} y2={16} strokeWidth={2} strokeLinecap="round" style={{ stroke: 'var(--danger)' }} />
         </g>
       )}
       {/* Note text */}
@@ -242,7 +259,7 @@ export function StickyNoteComponent({
             fontFamily: '"Cormorant Garamond", Georgia, serif',
             fontSize: '16px',
             lineHeight: '1.5',
-            color: '#1B2B28',
+            color: 'var(--sticky-text)',
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-word',
             overflow: 'hidden',

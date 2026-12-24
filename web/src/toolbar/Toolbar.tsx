@@ -6,6 +6,7 @@
 
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { useTheme, type Theme } from '../theme';
 
 export type Tool = 'select' | 'sticky' | 'rectangle' | 'ellipse' | 'text';
 
@@ -125,6 +126,8 @@ export function Toolbar({
   onZoomIn,
   onZoomOut,
   onZoomReset,
+  theme: themeProp,
+  onToggleTheme,
   children,
 }: {
   activeTool: Tool;
@@ -136,13 +139,31 @@ export function Toolbar({
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onZoomReset?: () => void;
+  theme?: Theme;
+  onToggleTheme?: () => void;
   children?: ReactNode;
 }) {
   const tools: Tool[] = ['select', 'sticky', 'rectangle', 'ellipse', 'text'];
   const [showColorPicker, setShowColorPicker] = useState(false);
+  const internalTheme = useTheme();
+  const effectiveTheme = themeProp ?? internalTheme.theme;
+  const handleToggleTheme = onToggleTheme ?? internalTheme.toggleTheme;
 
   return (
-    <div className="toolbar" role="toolbar" aria-label="Drawing tools" style={{ display: 'flex', alignItems: 'center', height: '56px', padding: '0 16px', background: '#fff', borderBottom: '1px solid #eee' }}>
+    <div
+      className="toolbar"
+      role="toolbar"
+      aria-label="Drawing tools"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        height: '56px',
+        padding: '0 16px',
+        background: 'var(--bg-surface)',
+        color: 'var(--text-primary)',
+        borderBottom: '1px solid var(--border-color)',
+      }}
+    >
       <div className="toolbar-group" style={{ display: 'flex', gap: '4px' }}>
         {tools.map((tool) => (
           <ToolButton
@@ -155,11 +176,11 @@ export function Toolbar({
           />
         ))}
       </div>
-      <div className="toolbar-divider" style={{ width: '1px', height: '24px', background: '#e0e0e0', margin: '0 12px' }} />
+      <div className="toolbar-divider" style={{ width: '1px', height: '24px', background: 'var(--border-color)', margin: '0 12px' }} />
       <div className="toolbar-group toolbar-actions" style={{ display: 'flex', gap: '4px', marginLeft: 'auto', alignItems: 'center' }}>
         {/* Zoom controls */}
         {(onZoomOut || onZoomReset || onZoomIn) && (
-          <div className="toolbar-zoom" style={{ display: 'flex', alignItems: 'center', gap: '2px', marginRight: '8px', paddingRight: '8px', borderRight: '1px solid #e0e0e0' }}>
+          <div className="toolbar-zoom" style={{ display: 'flex', alignItems: 'center', gap: '2px', marginRight: '8px', paddingRight: '8px', borderRight: '1px solid var(--border-color)' }}>
             {onZoomOut && (
               <button
                 type="button"
@@ -237,7 +258,12 @@ export function Toolbar({
               aria-label="Change Color"
               aria-expanded={showColorPicker}
               onClick={() => setShowColorPicker(!showColorPicker)}
-              style={{ padding: '8px', borderRadius: '6px', border: `2px solid ${currentColor || '#1F9A83'}`, background: currentColor || '#1F9A83' }}
+              style={{
+                padding: '8px',
+                borderRadius: '6px',
+                border: `2px solid ${currentColor || 'var(--accent)'}`,
+                background: currentColor || 'var(--accent)',
+              }}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5">
                 <circle cx="12" cy="12" r="10" />
@@ -249,11 +275,11 @@ export function Toolbar({
                   position: 'absolute',
                   bottom: '56px',
                   right: '0',
-                  background: 'white',
-                  border: '1px solid #e0e0e0',
+                  background: 'var(--bg-surface-elevated)',
+                  border: '1px solid var(--border-color)',
                   borderRadius: '8px',
                   padding: '8px',
-                  boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
+                  boxShadow: 'var(--shadow-md)',
                   zIndex: 100,
                   display: 'grid',
                   gridTemplateColumns: 'repeat(8, 1fr)',
@@ -272,7 +298,7 @@ export function Toolbar({
                       width: '28px',
                       height: '28px',
                       borderRadius: '4px',
-                      border: currentColor === color ? '2px solid #333' : '1px solid #e0e0e0',
+                      border: currentColor === color ? '2px solid var(--text-primary)' : '1px solid var(--border-color)',
                       background: color,
                       cursor: 'pointer',
                       padding: 0,
@@ -285,6 +311,27 @@ export function Toolbar({
             )}
           </div>
         )}
+        <button
+          type="button"
+          className="tool-button action-button"
+          data-testid="theme-toggle"
+          aria-label={effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          title={effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          aria-pressed={effectiveTheme === 'dark'}
+          onClick={handleToggleTheme}
+          style={{ padding: '8px' }}
+        >
+          {effectiveTheme === 'dark' ? (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          )}
+        </button>
       </div>
       {children && (
         <div className="toolbar-children" style={{ marginLeft: '16px' }}>
@@ -330,8 +377,12 @@ export function OrganizeAIButton({
         aria-disabled={!isEnabled}
         style={{
           padding: '8px',
-          background: hasError ? '#FF6B6B' : (isEnabled ? '#1F9A83' : '#f0f0f0'),
-          color: hasError || isEnabled ? 'white' : '#ccc',
+          background: hasError
+            ? 'var(--danger-bg)'
+            : isEnabled
+              ? 'var(--accent-bg)'
+              : 'var(--bg-surface-muted)',
+          color: hasError || isEnabled ? 'var(--accent-on-bg)' : 'var(--text-disabled)',
           border: 'none',
           borderRadius: '6px',
           cursor: isEnabled ? 'pointer' : 'not-allowed',
@@ -359,7 +410,7 @@ export function OrganizeAIButton({
         <span>{isLoading ? 'Organizing...' : hasError ? 'Error' : 'Organize'}</span>
         {stickyNoteCount > 0 && !hasError && (
           <span style={{
-            background: isEnabled ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.1)',
+            background: isEnabled ? 'var(--badge-active-bg)' : 'var(--badge-muted-bg)',
             padding: '2px 6px',
             borderRadius: '10px',
             fontSize: '11px',
@@ -373,7 +424,7 @@ export function OrganizeAIButton({
           role="status"
           style={{
             fontSize: '11px',
-            color: '#666',
+            color: 'var(--text-secondary)',
             fontWeight: 500,
             textAlign: 'center',
             whiteSpace: 'nowrap',
@@ -385,7 +436,7 @@ export function OrganizeAIButton({
       {hasError && (
         <span style={{
           fontSize: '11px',
-          color: '#FF6B6B',
+          color: 'var(--danger)',
           fontWeight: 500,
           maxWidth: '280px',
           textAlign: 'center',

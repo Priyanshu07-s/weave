@@ -69,7 +69,7 @@ export function showNameModal(
   overlay.style.cssText = `
     position: fixed;
     top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--bg-overlay, rgba(0, 0, 0, 0.5));
     display: flex;
     align-items: center;
     justify-content: center;
@@ -79,16 +79,18 @@ export function showNameModal(
 
   const modal = document.createElement('div');
   modal.style.cssText = `
-    background: white;
+    background: var(--bg-surface-elevated, white);
+    color: var(--text-primary, #1f2937);
+    border: 1px solid var(--border-color, #e0e0e0);
     padding: 24px;
     border-radius: 12px;
-    box-shadow: 0 20px 40px rgba(0,0,0,0.2);
+    box-shadow: var(--shadow-lg, 0 20px 40px rgba(0,0,0,0.2));
     min-width: 320px;
     max-width: 90vw;
   `;
 
   modal.innerHTML = `
-    <h2 style="margin: 0 0 16px; font-size: 18px; font-weight: 600;">Enter your display name</h2>
+    <h2 style="margin: 0 0 16px; font-size: 18px; font-weight: 600; color: var(--text-primary, #1f2937);">Enter your display name</h2>
     <input
       type="text"
       id="weave-name-input"
@@ -97,7 +99,9 @@ export function showNameModal(
         width: 100%;
         padding: 10px 12px;
         font-size: 16px;
-        border: 1px solid #ddd;
+        background: var(--bg-input, white);
+        color: var(--text-primary, #1f2937);
+        border: 1px solid var(--border-input, #ddd);
         border-radius: 8px;
         box-sizing: border-box;
         outline: none;
@@ -110,8 +114,8 @@ export function showNameModal(
         id="weave-name-save"
         style="
           padding: 10px 20px;
-          background: #1F9A83;
-          color: white;
+          background: var(--accent-bg, #157a67);
+          color: var(--accent-on-bg, white);
           border: none;
           border-radius: 8px;
           font-size: 14px;

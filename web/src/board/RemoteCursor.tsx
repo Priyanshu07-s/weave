@@ -1,18 +1,20 @@
 /**
- * RemoteCursor Component
- * Renders a remote user's cursor with name label
- * Position is in CANVAS coordinates (transformed by Board's pan/zoom)
+ * RemoteCursor and RemoteSelectionHighlight Components
+ * Renders remote users' cursors and selection highlights in canvas coordinates
+ * with readable contrast across both light and dark themes.
  */
 
 import React from 'react';
+import { getRenderObjectColor, type Theme } from '../theme';
 
 interface RemoteCursorProps {
   x: number;
   y: number;
   name: string;
   color: string;
-  lightColor: string; // Kept for API consistency, used for label background
+  lightColor: string; // Kept for API consistency
   scale?: number;
+  theme?: Theme;
 }
 
 export const RemoteCursor: React.FC<RemoteCursorProps> = ({
@@ -22,8 +24,11 @@ export const RemoteCursor: React.FC<RemoteCursorProps> = ({
   color,
   lightColor: _lightColor,
   scale = 1,
+  theme = 'light',
 }) => {
   const invScale = 1 / Math.max(0.1, scale);
+  const displayColor = getRenderObjectColor(color, theme);
+
   return (
     <g
       transform={`translate(${x}, ${y})`}
@@ -35,31 +40,29 @@ export const RemoteCursor: React.FC<RemoteCursorProps> = ({
         {/* Cursor pointer */}
         <path
           d="M 0 0 L 0 24 L 6 18 L 10 22 L 4 16 L 8 16 L 0 0 Z"
-          fill={color}
-          stroke="#fff"
+          fill={displayColor}
           strokeWidth="1.5"
-          style={{ filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.2))' }}
+          style={{
+            stroke: 'var(--cursor-halo-bg)',
+            filter: 'drop-shadow(var(--shadow-cursor))',
+          }}
         />
-        {/* Name label */}
+        {/* Name label with high-contrast halo */}
         <text
           x={14}
-          y={4}
+          y={14}
           fontSize="11"
           fontFamily="system-ui, -apple-system, sans-serif"
-          fontWeight={500}
-          fill={color}
-          style={{ whiteSpace: 'nowrap' }}
+          fontWeight={600}
+          style={{
+            whiteSpace: 'nowrap',
+            fill: 'var(--text-primary)',
+            stroke: 'var(--cursor-halo-bg)',
+            strokeWidth: '3.5px',
+            strokeLinejoin: 'round',
+            paintOrder: 'stroke',
+          }}
         >
-          <tspan
-            x="14"
-            y="4"
-            fill="white"
-            stroke={color}
-            strokeWidth="3"
-            paintOrder="stroke"
-          >
-            {name}
-          </tspan>
           {name}
         </text>
       </g>
@@ -67,10 +70,6 @@ export const RemoteCursor: React.FC<RemoteCursorProps> = ({
   );
 };
 
-/**
- * RemoteSelectionHighlight Component
- * Renders a highlight around an object that another user has selected
- */
 interface RemoteSelectionHighlightProps {
   x: number;
   y: number;
@@ -79,6 +78,7 @@ interface RemoteSelectionHighlightProps {
   color: string;
   name: string;
   scale?: number;
+  theme?: Theme;
 }
 
 export const RemoteSelectionHighlight: React.FC<RemoteSelectionHighlightProps> = ({
@@ -89,8 +89,11 @@ export const RemoteSelectionHighlight: React.FC<RemoteSelectionHighlightProps> =
   color,
   name,
   scale = 1,
+  theme = 'light',
 }) => {
   const invScale = 1 / Math.max(0.1, scale);
+  const displayColor = getRenderObjectColor(color, theme);
+
   return (
     <g pointerEvents="none">
       <rect
@@ -101,12 +104,12 @@ export const RemoteSelectionHighlight: React.FC<RemoteSelectionHighlightProps> =
         rx={6}
         ry={6}
         fill="none"
-        stroke={color}
+        stroke={displayColor}
         strokeWidth={2 * invScale}
         strokeDasharray={`${6 * invScale},${4 * invScale}`}
         style={{
           filter: 'drop-shadow(0 0 4px currentColor)',
-          opacity: 0.8,
+          opacity: 0.9,
         }}
       />
       <g transform={`translate(${x + width / 2}, ${y - 8}) scale(${invScale})`}>
@@ -117,16 +120,14 @@ export const RemoteSelectionHighlight: React.FC<RemoteSelectionHighlightProps> =
           fontSize="10"
           fontFamily="system-ui, -apple-system, sans-serif"
           fontWeight={600}
-          fill={color}
+          style={{
+            fill: 'var(--text-primary)',
+            stroke: 'var(--cursor-halo-bg)',
+            strokeWidth: '3px',
+            strokeLinejoin: 'round',
+            paintOrder: 'stroke',
+          }}
         >
-          <tspan
-            fill="white"
-            stroke={color}
-            strokeWidth="2"
-            paintOrder="stroke"
-          >
-            {name} selected
-          </tspan>
           {name} selected
         </text>
       </g>

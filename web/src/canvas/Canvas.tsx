@@ -422,7 +422,12 @@ export function Canvas({
   const gridPattern = (
     <defs>
       <pattern id="grid" width={GRID_SIZE} height={GRID_SIZE} patternUnits="userSpaceOnUse">
-        <path d="M 0 0 L 50 0 L 50 50 L 0 50 Z" fill="none" stroke="#E0E0E0" strokeWidth="0.5" />
+        <path
+          d="M 0 0 L 50 0 L 50 50 L 0 50 Z"
+          fill="none"
+          style={{ stroke: 'var(--grid-minor)' }}
+          strokeWidth="0.5"
+        />
       </pattern>
       <pattern
         id="grid-major"
@@ -434,7 +439,7 @@ export function Canvas({
         <path
           d="M 0 0 L 250 0 L 250 250 L 0 250 Z"
           fill="none"
-          stroke="#C0C0C0"
+          style={{ stroke: 'var(--grid-major)' }}
           strokeWidth="1"
         />
       </pattern>
