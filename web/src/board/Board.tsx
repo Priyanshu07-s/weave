@@ -260,7 +260,7 @@ export function BoardView({ boardId }: { boardId: string }) {
             y: canvasPoint.y,
             w: 200,
             h: 60,
-            color: '#1F9A83',
+            color: '#1f2328',
             zIndex: Date.now(),
             createdBy: 'local-user',
             text: '',
@@ -276,10 +276,17 @@ export function BoardView({ boardId }: { boardId: string }) {
   );
 
   // Select an object
-  const handleSelect = useCallback((id: string) => {
-    setSelectedId(id);
-    updateSelection([id]);
-  }, []);
+  const handleSelect = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      const obj = objects.find((o) => o.id === id);
+      if (obj) {
+        setSelectedColor(obj.color);
+      }
+      updateSelection([id]);
+    },
+    [objects]
+  );
 
   // Drag move handler (attached to window during drag)
   const handleDragMove = useCallback(
@@ -707,8 +714,9 @@ export function BoardView({ boardId }: { boardId: string }) {
             width: '100%',
             padding: '10px 12px',
             fontSize: '16px',
-            background: 'var(--bg-input)',
+            background: 'var(--input-bg)',
             color: 'var(--text-primary)',
+            caretColor: 'var(--text-primary)',
             border: '1px solid var(--border-input)',
             borderRadius: '8px',
             boxSizing: 'border-box',

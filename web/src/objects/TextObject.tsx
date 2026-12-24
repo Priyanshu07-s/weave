@@ -3,7 +3,7 @@
  * Renders a text label with move, resize (all 4 corners), and double-click to edit text
  */
 
-import { useRef, useState, useCallback } from 'react';
+import { useRef, useState, useCallback, useEffect } from 'react';
 import { getBoard } from '../board';
 import type { TextObject } from '../board/types';
 import { ResizeHandles, type ResizeHandle } from './ResizeHandles';
@@ -40,6 +40,10 @@ export function TextObjectComponent({
   const [editFontSize, setEditFontSize] = useState(textObj.fontSize || DEFAULT_FONT_SIZE);
   const [editFontFamily, setEditFontFamily] = useState(textObj.fontFamily || DEFAULT_FONT_FAMILY);
   const [editColor, setEditColor] = useState(textObj.color);
+
+  useEffect(() => {
+    setEditColor(textObj.color);
+  }, [textObj.color]);
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -121,8 +125,14 @@ export function TextObjectComponent({
         filter: 'drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 0 0 4px var(--selection-halo-bg))',
       }
     : {};
-  const displayColor = getRenderObjectColor(textObj.color, theme);
-  const displayEditColor = getRenderObjectColor(editColor, theme);
+  const resolveTextColor = (color: string | undefined) => {
+    if (!color || color.toLowerCase() === '#1f2328') {
+      return 'var(--text-on-canvas)';
+    }
+    return getRenderObjectColor(color, theme);
+  };
+  const displayColor = resolveTextColor(textObj.color);
+  const displayEditColor = resolveTextColor(editColor);
 
   // Render resize handles at all 4 corners
   const renderResizeHandles = () => {
@@ -166,10 +176,12 @@ export function TextObjectComponent({
         >
           <textarea
             ref={textAreaRef}
+            className="text-object-textarea"
             value={editText}
             onChange={(e) => setEditText(e.target.value)}
             onKeyDown={handleKeyDown}
             onBlur={handleBlur}
+            placeholder="Double-click to edit..."
             style={{
               width: '100%',
               height: '100%',
@@ -178,9 +190,11 @@ export function TextObjectComponent({
               fontFamily: editFontFamily,
               fontSize: `${editFontSize}px`,
               lineHeight: '1.4',
-              background: 'var(--text-edit-bg)',
+              backgroundColor: 'var(--input-bg)',
               outline: 'none',
               color: displayEditColor,
+              caretColor: displayEditColor,
+              colorScheme: theme,
               boxSizing: 'border-box',
               border: '1px solid var(--accent)',
               borderRadius: '4px',
@@ -206,7 +220,7 @@ export function TextObjectComponent({
                 fontFamily: textObj.fontFamily,
                 fontSize: `${textObj.fontSize}px`,
                 lineHeight: '1.4',
-                color: displayColor,
+                color: textObj.text ? displayColor : 'var(--text-secondary)',
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
                 overflow: 'hidden',

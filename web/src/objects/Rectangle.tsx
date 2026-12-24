@@ -95,7 +95,9 @@ export function RectangleComponent({
         filter: 'drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 0 0 4px var(--selection-halo-bg))',
       }
     : {};
-  const strokeColor = getRenderObjectColor(shape.color, theme);
+  const strokeColor = shape.color
+    ? getRenderObjectColor(shape.color, theme)
+    : 'var(--shape-stroke)';
 
   // Render resize handles at all 4 corners
   const renderResizeHandles = () => {
@@ -163,8 +165,10 @@ export function RectangleComponent({
                 style={{
                   width: '100%',
                   padding: '4px 8px',
-                  background: 'var(--bg-input)',
+                  background: 'var(--input-bg)',
                   color: 'var(--text-primary)',
+                  caretColor: 'var(--text-primary)',
+                  colorScheme: theme,
                   border: '1px solid var(--border-input)',
                   borderRadius: '4px',
                   fontSize: '13px',
@@ -180,6 +184,8 @@ export function RectangleComponent({
                 style={{
                   width: '40px',
                   height: '28px',
+                  background: 'var(--input-bg)',
+                  colorScheme: theme,
                   border: '1px solid var(--border-input)',
                   borderRadius: '4px',
                   cursor: 'pointer',

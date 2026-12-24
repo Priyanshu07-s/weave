@@ -166,13 +166,16 @@ export function AIOrganizePreview({
                     y={12}
                     width={Math.max(1, placedNote.w - 24)}
                     height={Math.max(1, placedNote.h - 24)}
-                    style={{ pointerEvents: 'none' }}
+                    style={{
+                      pointerEvents: 'none',
+                      ...({ '--text-secondary': '#374151' } as React.CSSProperties),
+                    }}
                   >
                     <div
                       style={{
                         fontSize: '13px',
                         lineHeight: '1.4',
-                        color: 'var(--sticky-text)',
+                        color: sourceNote.text ? 'var(--note-text)' : 'var(--text-secondary)',
                         fontFamily: 'system-ui, -apple-system, sans-serif',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-word',

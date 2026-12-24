@@ -3,7 +3,7 @@
  * Renders a sticky note on the canvas with double-click to edit
  */
 
-import { useRef, useState, useCallback } from 'react';
+import { useRef, useState, useCallback, useEffect } from 'react';
 import { getBoard } from '../board';
 import type { StickyNote } from '../board/types';
 import { ResizeHandles, type ResizeHandle } from './ResizeHandles';
@@ -34,6 +34,10 @@ export function StickyNoteComponent({
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(note.text);
   const [noteColor, setNoteColor] = useState(note.color);
+
+  useEffect(() => {
+    setNoteColor(note.color);
+  }, [note.color]);
 
   // Handle click to select
   const handleClick = useCallback(
@@ -117,42 +121,6 @@ export function StickyNoteComponent({
     [note.id, board]
   );
 
-  // Render edit mode
-  if (isEditing) {
-    return (
-      <foreignObject
-        x={note.x}
-        y={note.y}
-        width={note.w}
-        height={note.h}
-        style={{ pointerEvents: 'auto' }}
-      >
-        <textarea
-          ref={textAreaRef}
-          value={editText}
-          onChange={(e) => setEditText(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onBlur={handleBlur}
-          style={{
-            width: '100%',
-            height: '100%',
-            padding: '12px',
-            border: 'none',
-            resize: 'none',
-            fontFamily: 'inherit',
-            fontSize: '14px',
-            lineHeight: '1.5',
-            background: 'transparent',
-            outline: 'none',
-            color: 'var(--sticky-text)',
-            boxSizing: 'border-box',
-          }}
-          spellCheck={false}
-        />
-      </foreignObject>
-    );
-  }
-
   // Selection highlight
   const selectionStyle = isSelected
     ? {
@@ -162,7 +130,7 @@ export function StickyNoteComponent({
 
   // Render resize handles at all 4 corners
   const renderResizeHandles = () => {
-    if (!isSelected) return null;
+    if (!isSelected || isEditing) return null;
     return (
       <ResizeHandles
         width={note.w}
@@ -175,11 +143,16 @@ export function StickyNoteComponent({
 
   return (
     <g
+      className="sticky-note-group"
       transform={`translate(${note.x}, ${note.y})`}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onMouseDown={handleMouseDown}
-      style={{ cursor: isEditing ? 'text' : 'move', ...selectionStyle }}
+      style={{
+        cursor: isEditing ? 'text' : 'move',
+        ...({ '--text-secondary': '#374151' } as React.CSSProperties),
+        ...selectionStyle,
+      }}
     >
       {/* Sticky note background */}
       <rect
@@ -198,6 +171,7 @@ export function StickyNoteComponent({
       />
       {/* Top bar with color picker (on hover) */}
       <rect
+        data-sticky-header="true"
         x={0}
         y={0}
         width={note.w}
@@ -223,7 +197,7 @@ export function StickyNoteComponent({
         }}
       />
       {/* Delete button (top right) */}
-      {isSelected && (
+      {isSelected && !isEditing && (
         <g
           transform={`translate(${note.w - 28}, 4)`}
           onClick={(e) => {
@@ -243,30 +217,59 @@ export function StickyNoteComponent({
           <line x1={16} y1={8} x2={8} y2={16} strokeWidth={2} strokeLinecap="round" style={{ stroke: 'var(--danger)' }} />
         </g>
       )}
-      {/* Note text */}
+      {/* Note text / inline editor */}
       <foreignObject
         x={8}
         y={32}
-        width={note.w - 16}
-        height={note.h - 40}
-        style={{ pointerEvents: 'none', overflow: 'hidden' }}
+        width={Math.max(1, note.w - 16)}
+        height={Math.max(1, note.h - 40)}
+        style={{ pointerEvents: isEditing ? 'auto' : 'none', overflow: 'hidden' }}
       >
-        <div
-          style={{
-            width: '100%',
-            height: '100%',
-            padding: '4px 0',
-            fontFamily: '"Cormorant Garamond", Georgia, serif',
-            fontSize: '16px',
-            lineHeight: '1.5',
-            color: 'var(--sticky-text)',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-            overflow: 'hidden',
-          }}
-        >
-          {note.text || 'Double-click to edit...'}
-        </div>
+        {isEditing ? (
+          <textarea
+            ref={textAreaRef}
+            className="sticky-note-textarea"
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            placeholder="Double-click to edit..."
+            style={{
+              width: '100%',
+              height: '100%',
+              padding: '4px 0',
+              border: 'none',
+              resize: 'none',
+              fontFamily: '"Cormorant Garamond", Georgia, serif',
+              fontSize: '16px',
+              lineHeight: '1.5',
+              backgroundColor: noteColor,
+              outline: 'none',
+              color: 'var(--note-text)',
+              caretColor: 'var(--note-text)',
+              colorScheme: 'light',
+              boxSizing: 'border-box',
+            }}
+            spellCheck={false}
+          />
+        ) : (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              padding: '4px 0',
+              fontFamily: '"Cormorant Garamond", Georgia, serif',
+              fontSize: '16px',
+              lineHeight: '1.5',
+              color: note.text ? 'var(--note-text)' : 'var(--text-secondary)',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              overflow: 'hidden',
+            }}
+          >
+            {note.text || 'Double-click to edit...'}
+          </div>
+        )}
       </foreignObject>
       {/* Resize handles (all 4 corners) */}
       {renderResizeHandles()}

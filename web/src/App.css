@@ -5,7 +5,8 @@
   --bg-surface: #ffffff;
   --bg-surface-elevated: #ffffff;
   --bg-surface-muted: #f0f0f0;
-  --bg-input: #ffffff;
+  --input-bg: #ffffff;
+  --bg-input: var(--input-bg);
   --bg-overlay: rgba(0, 0, 0, 0.5);
   --grid-minor: #e0e0e0;
   --grid-major: #c0c0c0;
@@ -43,11 +44,17 @@
   --cursor-halo-bg: #ffffff;
   --avatar-ring: #ffffff;
   --avatar-overflow-bg: #6b7280;
-  --sticky-text: #1b2b28;
+  --note-text: #1f2328;
+  --sticky-text: var(--note-text);
+  --shape-stroke: #1f2328;
+  --text-on-canvas: #1f2328;
   --sticky-stroke: #e0e0e0;
   --sticky-header-overlay: rgba(0, 0, 0, 0.03);
   --sticky-delete-bg: rgba(255, 255, 255, 0.92);
-  --text-edit-bg: rgba(255, 255, 255, 0.94);
+  --text-edit-bg: var(--input-bg);
+  --selection-bg: rgba(21, 122, 103, 0.22);
+  --selection-text: #1f2328;
+  --note-selection-bg: rgba(21, 122, 103, 0.28);
   --preview-backdrop: rgba(0, 0, 0, 0.12);
   --preview-column-bg: rgba(255, 255, 255, 0.92);
   --preview-note-stroke: rgba(0, 0, 0, 0.12);
@@ -65,7 +72,8 @@
   --bg-surface: #1b1e23;
   --bg-surface-elevated: #23272e;
   --bg-surface-muted: #282d35;
-  --bg-input: #14171c;
+  --input-bg: #1e2229;
+  --bg-input: var(--input-bg);
   --bg-overlay: rgba(0, 0, 0, 0.68);
   --grid-minor: #20242a;
   --grid-major: #2b3038;
@@ -103,11 +111,17 @@
   --cursor-halo-bg: #121417;
   --avatar-ring: #1b1e23;
   --avatar-overflow-bg: #4b5563;
-  --sticky-text: #1b2b28;
+  --note-text: #1f2328;
+  --sticky-text: var(--note-text);
+  --shape-stroke: #e6e8eb;
+  --text-on-canvas: #e6e8eb;
   --sticky-stroke: rgba(0, 0, 0, 0.28);
   --sticky-header-overlay: rgba(0, 0, 0, 0.06);
   --sticky-delete-bg: rgba(255, 255, 255, 0.92);
-  --text-edit-bg: rgba(27, 30, 35, 0.96);
+  --text-edit-bg: var(--input-bg);
+  --selection-bg: rgba(46, 196, 170, 0.35);
+  --selection-text: #ffffff;
+  --note-selection-bg: rgba(21, 122, 103, 0.28);
   --preview-backdrop: rgba(0, 0, 0, 0.45);
   --preview-column-bg: rgba(27, 30, 35, 0.94);
   --preview-note-stroke: rgba(0, 0, 0, 0.3);
@@ -240,9 +254,35 @@ body {
   background: var(--bg-canvas);
 }
 
-/* Keep sticky notes legible and muted in dark mode without modifying Y.Doc hues */
-[data-theme="dark"] .sticky-note-surface {
-  filter: saturate(0.72) brightness(0.88);
+/* Sticky notes always render light pastel paper with dark ink in both themes */
+.sticky-note-group {
+  --text-secondary: #374151;
+}
+
+::selection {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+.sticky-note-textarea::selection {
+  background: var(--note-selection-bg);
+  color: var(--note-text);
+}
+
+.text-object-textarea::selection {
+  background: var(--selection-bg);
+  color: var(--selection-text);
+}
+
+#weave-name-input:focus,
+.text-object-textarea:focus {
+  border-color: var(--accent);
 }
 
 /* Board status bar */

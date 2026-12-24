@@ -96,6 +96,17 @@ const aiIcon = (
   </svg>
 );
 
+function getContrastStrokeForHex(color: string | undefined): string {
+  if (!color || !color.startsWith('#')) return '#ffffff';
+  const raw = color.slice(1);
+  if (raw.length !== 6) return '#ffffff';
+  const r = parseInt(raw.slice(0, 2), 16) / 255;
+  const g = parseInt(raw.slice(2, 4), 16) / 255;
+  const b = parseInt(raw.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.5 ? '#1f2328' : '#ffffff';
+}
+
 // Color palette for quick selection
 const COLOR_PALETTE = [
   '#1F9A83', // teal
@@ -265,17 +276,28 @@ export function Toolbar({
                 background: currentColor || 'var(--accent)',
               }}
             >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5">
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke={getContrastStrokeForHex(currentColor)}
+                strokeWidth="2.5"
+              >
                 <circle cx="12" cy="12" r="10" />
               </svg>
             </button>
             {showColorPicker && (
               <div
+                data-testid="color-palette-popover"
+                role="dialog"
+                aria-label="Color palette"
                 style={{
                   position: 'absolute',
-                  bottom: '56px',
+                  top: 'calc(100% + 8px)',
                   right: '0',
                   background: 'var(--bg-surface-elevated)',
+                  color: 'var(--text-primary)',
                   border: '1px solid var(--border-color)',
                   borderRadius: '8px',
                   padding: '8px',
@@ -298,7 +320,14 @@ export function Toolbar({
                       width: '28px',
                       height: '28px',
                       borderRadius: '4px',
-                      border: currentColor === color ? '2px solid var(--text-primary)' : '1px solid var(--border-color)',
+                      border:
+                        currentColor === color
+                          ? '2px solid var(--text-primary)'
+                          : '1px solid var(--border-input)',
+                      boxShadow:
+                        currentColor === color
+                          ? '0 0 0 2px var(--bg-surface-elevated) inset'
+                          : 'none',
                       background: color,
                       cursor: 'pointer',
                       padding: 0,

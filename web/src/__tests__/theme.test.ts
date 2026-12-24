@@ -260,4 +260,256 @@ describe('Theme toggle component & local-only persistence', () => {
     const rectEl = container.querySelector('g[transform="translate(300, 50)"] rect');
     expect(rectEl?.getAttribute('stroke')).not.toBe('#2C3E50');
   });
+
+  it('keeps sticky note rect, header strip, fill background, and --note-text when editing across theme toggles', async () => {
+    const boardId = `theme-sticky-edit-${Date.now()}`;
+    const board = getBoard(boardId);
+    board.addObject({
+      type: 'sticky',
+      x: 80,
+      y: 90,
+      w: 220,
+      h: 200,
+      color: '#FFF9B0',
+      zIndex: 1,
+      createdBy: 'u1',
+      text: 'Editable note',
+    });
+    board.addObject({
+      type: 'sticky',
+      x: 340,
+      y: 90,
+      w: 200,
+      h: 200,
+      color: '#A0D2EB',
+      zIndex: 2,
+      createdBy: 'u1',
+      text: '',
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: [`/board/${boardId}`] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: '/board/:boardId',
+              element: React.createElement(Board),
+            })
+          )
+        )
+      );
+    });
+
+    // Empty sticky note placeholder stays readable via --text-secondary scoped to sticky group
+    const emptyNoteGroup = container.querySelector('g[transform="translate(340, 90)"]') as SVGGElement;
+    expect(emptyNoteGroup).not.toBeNull();
+    const emptyNoteDiv = emptyNoteGroup.querySelector('foreignObject div') as HTMLDivElement;
+    expect(emptyNoteDiv.textContent).toBe('Double-click to edit...');
+    expect(emptyNoteDiv.style.color).toBe('var(--text-secondary)');
+
+    // Double-click first sticky note to enter edit mode
+    const noteGroup = container.querySelector('g[transform="translate(80, 90)"]') as SVGGElement;
+    expect(noteGroup).not.toBeNull();
+
+    await act(async () => {
+      noteGroup.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    });
+
+    // Sticky note rect and header strip remain rendered behind the editor
+    const surfaceRect = noteGroup.querySelector('rect.sticky-note-surface') as SVGRectElement | null;
+    const headerRect = noteGroup.querySelector('rect[data-sticky-header="true"]') as SVGRectElement | null;
+    expect(surfaceRect).not.toBeNull();
+    expect(surfaceRect!.getAttribute('fill')).toBe('#FFF9B0');
+    expect(headerRect).not.toBeNull();
+
+    // Textarea has explicit opaque fill background, --note-text, caretColor, font, and light colorScheme
+    const textarea = noteGroup.querySelector('foreignObject textarea.sticky-note-textarea') as HTMLTextAreaElement | null;
+    expect(textarea).not.toBeNull();
+    expect(textarea!.style.backgroundColor).toBe('rgb(255, 249, 176)');
+    expect(textarea!.style.color).toBe('var(--note-text)');
+    expect(textarea!.style.caretColor).toBe('var(--note-text)');
+    expect(textarea!.style.colorScheme).toBe('light');
+    expect(textarea!.style.fontFamily).toContain('Cormorant Garamond');
+    expect(textarea!.style.fontSize).toBe('16px');
+    expect(textarea!.getAttribute('placeholder')).toBe('Double-click to edit...');
+
+    // Toggle to dark theme while still editing
+    const toggleBtn = container.querySelector('[data-testid="theme-toggle"]') as HTMLButtonElement;
+    await act(async () => {
+      toggleBtn.click();
+    });
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    const surfaceRectDark = container.querySelector('g[transform="translate(80, 90)"] rect.sticky-note-surface') as SVGRectElement | null;
+    const textareaDark = container.querySelector('g[transform="translate(80, 90)"] foreignObject textarea.sticky-note-textarea') as HTMLTextAreaElement | null;
+    expect(surfaceRectDark).not.toBeNull();
+    expect(surfaceRectDark!.getAttribute('fill')).toBe('#FFF9B0');
+    expect(textareaDark).not.toBeNull();
+    expect(textareaDark!.style.backgroundColor).toBe('rgb(255, 249, 176)');
+    expect(textareaDark!.style.color).toBe('var(--note-text)');
+    expect(textareaDark!.style.colorScheme).toBe('light');
+  });
+
+  it('uses --text-on-canvas, --input-bg, and --text-secondary for TextObject across theme toggles', async () => {
+    const boardId = `theme-text-edit-${Date.now()}`;
+    const board = getBoard(boardId);
+    board.addObject({
+      type: 'text',
+      x: 100,
+      y: 120,
+      w: 220,
+      h: 70,
+      color: '#1f2328',
+      zIndex: 1,
+      createdBy: 'u1',
+      text: 'Canvas title',
+      fontSize: 16,
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+    });
+    board.addObject({
+      type: 'text',
+      x: 100,
+      y: 220,
+      w: 220,
+      h: 70,
+      color: '#1f2328',
+      zIndex: 2,
+      createdBy: 'u1',
+      text: '',
+      fontSize: 16,
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: [`/board/${boardId}`] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: '/board/:boardId',
+              element: React.createElement(Board),
+            })
+          )
+        )
+      );
+    });
+
+    // Empty text object uses --text-secondary
+    const emptyTextDiv = container.querySelector('g[transform="translate(100, 220)"] foreignObject div') as HTMLDivElement;
+    expect(emptyTextDiv.textContent).toBe('Double-click to edit...');
+    expect(emptyTextDiv.style.color).toBe('var(--text-secondary)');
+
+    // Non-empty text object uses --text-on-canvas
+    const filledTextGroup = container.querySelector('g[transform="translate(100, 120)"]') as SVGGElement;
+    const filledTextDiv = filledTextGroup.querySelector('foreignObject div') as HTMLDivElement;
+    expect(filledTextDiv.style.color).toBe('var(--text-on-canvas)');
+
+    // Enter edit mode on TextObject
+    await act(async () => {
+      filledTextGroup.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    });
+
+    const textarea = filledTextGroup.querySelector('foreignObject textarea.text-object-textarea') as HTMLTextAreaElement | null;
+    expect(textarea).not.toBeNull();
+    expect(textarea!.style.backgroundColor).toBe('var(--input-bg)');
+    expect(textarea!.style.color).toBe('var(--text-on-canvas)');
+    expect(textarea!.style.caretColor).toBe('var(--text-on-canvas)');
+    expect(textarea!.getAttribute('placeholder')).toBe('Double-click to edit...');
+
+    // Toggle theme to dark while editing TextObject
+    const toggleBtn = container.querySelector('[data-testid="theme-toggle"]') as HTMLButtonElement;
+    await act(async () => {
+      toggleBtn.click();
+    });
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(textarea!.style.backgroundColor).toBe('var(--input-bg)');
+    expect(textarea!.style.color).toBe('var(--text-on-canvas)');
+    expect(textarea!.style.colorScheme).toBe('dark');
+  });
+
+  it('uses themed --input-bg on name modal and contrast-safe color palette popover', async () => {
+    localStorage.removeItem('weave-display-name');
+    sessionStorage.removeItem('weave-display-name');
+    const boardId = `theme-modal-palette-${Date.now()}`;
+    const board = getBoard(boardId);
+    board.addObject({
+      type: 'sticky',
+      x: 60,
+      y: 60,
+      w: 200,
+      h: 200,
+      color: '#FFF9B0',
+      zIndex: 1,
+      createdBy: 'u1',
+      text: 'Yellow',
+    });
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: [`/board/${boardId}`] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: '/board/:boardId',
+              element: React.createElement(Board),
+            })
+          )
+        )
+      );
+    });
+
+    // Switch to dark mode
+    const toggleBtn = container.querySelector('[data-testid="theme-toggle"]') as HTMLButtonElement;
+    await act(async () => {
+      toggleBtn.click();
+    });
+
+    // Name modal input uses --input-bg and --text-primary
+    const nameInput = container.querySelector('#weave-name-input') as HTMLInputElement | null;
+    expect(nameInput).not.toBeNull();
+    expect(nameInput!.style.background).toBe('var(--input-bg)');
+    expect(nameInput!.style.color).toBe('var(--text-primary)');
+
+    const continueBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Continue'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      continueBtn.click();
+    });
+
+    // Select yellow sticky note and open color palette popover
+    const noteGroup = container.querySelector('g[transform="translate(60, 60)"]') as SVGGElement;
+    await act(async () => {
+      noteGroup.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    const colorBtn = container.querySelector('button[aria-label="Change Color"]') as HTMLButtonElement;
+    expect(colorBtn).not.toBeNull();
+    // Yellow button uses dark stroke icon for WCAG contrast
+    expect(colorBtn.querySelector('svg')?.getAttribute('stroke')).toBe('#1f2328');
+
+    await act(async () => {
+      colorBtn.click();
+    });
+
+    const popover = container.querySelector('[data-testid="color-palette-popover"]') as HTMLDivElement | null;
+    expect(popover).not.toBeNull();
+    expect(popover!.style.background).toBe('var(--bg-surface-elevated)');
+    expect(popover!.style.color).toBe('var(--text-primary)');
+    expect(popover!.style.top).toContain('100%');
+  });
 });

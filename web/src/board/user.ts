@@ -99,8 +99,9 @@ export function showNameModal(
         width: 100%;
         padding: 10px 12px;
         font-size: 16px;
-        background: var(--bg-input, white);
+        background: var(--input-bg, white);
         color: var(--text-primary, #1f2937);
+        caret-color: var(--text-primary, #1f2937);
         border: 1px solid var(--border-input, #ddd);
         border-radius: 8px;
         box-sizing: border-box;
