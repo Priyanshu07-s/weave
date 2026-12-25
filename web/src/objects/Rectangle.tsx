@@ -55,11 +55,11 @@ export function RectangleComponent({
     [isEditing]
   );
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const handleDragPointerOrMouseDown = useCallback(
+    (e: React.PointerEvent | React.MouseEvent) => {
       if (isEditing) return;
       e.stopPropagation();
-      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         onDragStart(shape.id, e.clientX, e.clientY);
       }
@@ -114,10 +114,12 @@ export function RectangleComponent({
 
   return (
     <g
+      data-object-id={shape.id}
       transform={`translate(${shape.x}, ${shape.y})`}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handleDragPointerOrMouseDown}
+      onMouseDown={handleDragPointerOrMouseDown}
       style={{ cursor: isEditing ? 'default' : 'move', ...selectionStyle }}
     >
       {/* Rectangle shape */}

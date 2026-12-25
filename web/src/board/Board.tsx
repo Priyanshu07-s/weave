@@ -91,6 +91,8 @@ export function BoardView({ boardId }: { boardId: string }) {
   const { undo, redo, canUndo, canRedo } = useUndoRedo(boardId);
   const board = getBoard(boardId);
   const draggingId = useRef<string | null>(null);
+  const didDragRef = useRef(false);
+  const didDragResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragStart = useRef<Point>({ x: 0, y: 0 });
   const objectStartPos = useRef<Point>({ x: 0, y: 0 });
   const rafId = useRef<number | null>(null);
@@ -212,8 +214,18 @@ export function BoardView({ boardId }: { boardId: string }) {
   // Handle canvas click - create objects or clear selection
   const handleCanvasClick = useCallback(
     (e: React.MouseEvent<SVGSVGElement>) => {
-      // Only handle if clicking directly on canvas (not on an object)
-      if (e.target === e.currentTarget) {
+      if (didDragRef.current) {
+        didDragRef.current = false;
+        return;
+      }
+      // Only handle if clicking directly on empty canvas without pan modifier keys
+      if (
+        e.target === e.currentTarget &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey
+      ) {
         const canvasPoint = coords.screenToCanvas(e.clientX, e.clientY);
         if (activeTool === 'sticky') {
           board.addObject({
@@ -290,14 +302,15 @@ export function BoardView({ boardId }: { boardId: string }) {
 
   // Drag move handler (attached to window during drag)
   const handleDragMove = useCallback(
-    (e: MouseEvent) => {
+    (e: PointerEvent | MouseEvent) => {
       if (!draggingId.current) return;
 
+      const scale = Math.max(0.1, scaleRef.current);
       const dx = e.clientX - dragStart.current.x;
       const dy = e.clientY - dragStart.current.y;
 
-      const newX = objectStartPos.current.x + dx / transform.scale;
-      const newY = objectStartPos.current.y + dy / transform.scale;
+      const newX = objectStartPos.current.x + dx / scale;
+      const newY = objectStartPos.current.y + dy / scale;
 
       // Throttle updates with requestAnimationFrame
       pendingUpdate.current = { id: draggingId.current, x: newX, y: newY };
@@ -315,38 +328,64 @@ export function BoardView({ boardId }: { boardId: string }) {
         });
       }
     },
-    [transform.scale, board]
+    [board]
   );
 
-  // Drag end handler (shared for mouseup, pointerup, pointercancel, blur)
+  // Drag end handler (shared for pointerup, mouseup, pointercancel, blur)
   const handleDragEnd = useCallback(() => {
+    if (!draggingId.current) return;
     draggingId.current = null;
+    window.removeEventListener('pointermove', handleDragMove);
     window.removeEventListener('mousemove', handleDragMove);
-    window.removeEventListener('mouseup', handleDragEnd);
     window.removeEventListener('pointerup', handleDragEnd);
+    window.removeEventListener('mouseup', handleDragEnd);
     window.removeEventListener('pointercancel', handleDragEnd);
     window.removeEventListener('blur', handleDragEnd);
     if (rafId.current) {
       cancelAnimationFrame(rafId.current);
       rafId.current = null;
-      if (pendingUpdate.current) {
-        board.updateDuringGesture(pendingUpdate.current.id, {
-          x: pendingUpdate.current.x,
-          y: pendingUpdate.current.y,
-        });
-        pendingUpdate.current = null;
-      }
+    }
+    if (pendingUpdate.current) {
+      board.updateDuringGesture(pendingUpdate.current.id, {
+        x: pendingUpdate.current.x,
+        y: pendingUpdate.current.y,
+      });
+      pendingUpdate.current = null;
     }
     // End gesture batching - applies all updates in single transaction
     board.endGesture();
+    if (didDragResetTimerRef.current) {
+      clearTimeout(didDragResetTimerRef.current);
+    }
+    didDragResetTimerRef.current = setTimeout(() => {
+      didDragRef.current = false;
+      didDragResetTimerRef.current = null;
+    }, 0);
   }, [handleDragMove, board]);
+
+  useEffect(() => {
+    return () => {
+      if (didDragResetTimerRef.current) {
+        clearTimeout(didDragResetTimerRef.current);
+      }
+      if (draggingId.current) {
+        handleDragEnd();
+      }
+    };
+  }, [handleDragEnd]);
 
   // Start dragging an object
   const handleDragStart = useCallback(
     (id: string, clientX: number, clientY: number) => {
+      if (draggingId.current) return;
       const obj = objects.find((o) => o.id === id);
       if (!obj) return;
 
+      if (didDragResetTimerRef.current) {
+        clearTimeout(didDragResetTimerRef.current);
+        didDragResetTimerRef.current = null;
+      }
+      didDragRef.current = true;
       draggingId.current = id;
       dragStart.current = { x: clientX, y: clientY };
       objectStartPos.current = { x: obj.x, y: obj.y };
@@ -356,10 +395,11 @@ export function BoardView({ boardId }: { boardId: string }) {
       // Begin gesture batching for single undo step
       board.beginGesture();
 
-      // Attach global drag listeners (mouseup, pointerup, pointercancel, blur)
+      // Attach global drag listeners (pointermove, mousemove, pointerup, mouseup, pointercancel, blur)
+      window.addEventListener('pointermove', handleDragMove);
       window.addEventListener('mousemove', handleDragMove);
-      window.addEventListener('mouseup', handleDragEnd);
       window.addEventListener('pointerup', handleDragEnd);
+      window.addEventListener('mouseup', handleDragEnd);
       window.addEventListener('pointercancel', handleDragEnd);
       window.addEventListener('blur', handleDragEnd);
     },

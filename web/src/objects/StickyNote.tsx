@@ -64,12 +64,12 @@ export function StickyNoteComponent({
     [note.text, isEditing]
   );
 
-  // Handle drag start for moving
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  // Handle drag start for moving (supports pointer and mouse events)
+  const handleDragPointerOrMouseDown = useCallback(
+    (e: React.PointerEvent | React.MouseEvent) => {
       if (isEditing) return;
       e.stopPropagation();
-      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         onDragStart(note.id, e.clientX, e.clientY);
       }
@@ -144,10 +144,12 @@ export function StickyNoteComponent({
   return (
     <g
       className="sticky-note-group"
+      data-object-id={note.id}
       transform={`translate(${note.x}, ${note.y})`}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handleDragPointerOrMouseDown}
+      onMouseDown={handleDragPointerOrMouseDown}
       style={{
         cursor: isEditing ? 'text' : 'move',
         ...({ '--text-secondary': '#374151' } as React.CSSProperties),
@@ -189,6 +191,8 @@ export function StickyNoteComponent({
         fill={noteColor}
         strokeWidth={2}
         style={{ cursor: 'pointer', stroke: 'var(--avatar-ring)' }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           const currentIndex = COLORS.indexOf(noteColor);
@@ -200,6 +204,8 @@ export function StickyNoteComponent({
       {isSelected && !isEditing && (
         <g
           transform={`translate(${note.w - 28}, 4)`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             board.deleteObject(note.id);

@@ -67,11 +67,11 @@ export function TextObjectComponent({
     [textObj.text, isEditing]
   );
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const handleDragPointerOrMouseDown = useCallback(
+    (e: React.PointerEvent | React.MouseEvent) => {
       if (isEditing) return;
       e.stopPropagation();
-      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+      if (e.button === 0 && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         onDragStart(textObj.id, e.clientX, e.clientY);
       }
@@ -149,10 +149,12 @@ export function TextObjectComponent({
 
   return (
     <g
+      data-object-id={textObj.id}
       transform={`translate(${textObj.x}, ${textObj.y})`}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handleDragPointerOrMouseDown}
+      onMouseDown={handleDragPointerOrMouseDown}
       style={{ cursor: isEditing ? 'text' : 'move', ...selectionStyle }}
     >
       {/* Background rect for hit testing and sizing */}

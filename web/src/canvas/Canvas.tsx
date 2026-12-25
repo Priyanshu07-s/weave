@@ -177,42 +177,52 @@ export function Canvas({
     };
   }, []);
 
-  // Prevent child object drag when holding Space or using middle/right mouse buttons
+  // Prevent child object drag and start canvas pan when holding Space/modifiers or using middle/right mouse buttons
   const handleMouseDownCapture = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
     if (
       e.button === 1 ||
       e.button === 2 ||
-      (e.button === 0 && (spacePressedRef.current || e.shiftKey || e.altKey || e.ctrlKey))
+      (e.button === 0 && (spacePressedRef.current || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey))
     ) {
       e.stopPropagation();
     }
   }, []);
 
-  // Pan handlers
+  // Pan helpers
+  const startPan = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    isPanning.current = true;
+    didPanRef.current = false;
+    setIsPanningState(true);
+    panStart.current = { x: e.clientX, y: e.clientY };
+    transformStart.current = { ...latestTransformRef.current };
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+  }, []);
+
+  const handlePointerDownCapture = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      const shouldCapturePan =
+        e.button === 1 || // middle mouse
+        e.button === 2 || // right click
+        (e.button === 0 && spacePressedRef.current) || // space + drag
+        (e.button === 0 && (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey)); // modifier + drag
+
+      if (!shouldCapturePan) return;
+      startPan(e);
+    },
+    [startPan]
+  );
+
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
       const isLeftOnEmptyCanvas =
         e.button === 0 && allowEmptyLeftDragPan && e.target === svgRef.current;
 
-      const shouldPan =
-        e.button === 1 || // middle mouse
-        e.button === 2 || // right click
-        (e.button === 0 && spacePressedRef.current) || // space + drag
-        (e.button === 0 && (e.shiftKey || e.altKey || e.ctrlKey)) || // modifier + drag
-        isLeftOnEmptyCanvas; // select tool drag on empty canvas
-
-      if (!shouldPan) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-      isPanning.current = true;
-      didPanRef.current = false;
-      setIsPanningState(true);
-      panStart.current = { x: e.clientX, y: e.clientY };
-      transformStart.current = { ...latestTransformRef.current };
-      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+      if (!isLeftOnEmptyCanvas) return;
+      startPan(e);
     },
-    [allowEmptyLeftDragPan]
+    [allowEmptyLeftDragPan, startPan]
   );
 
   const handlePointerMove = useCallback(
@@ -457,6 +467,7 @@ export function Canvas({
         overscrollBehavior: 'none',
         cursor: isPanningState ? 'grabbing' : isSpacePressed || allowEmptyLeftDragPan ? 'grab' : 'default',
       }}
+      onPointerDownCapture={handlePointerDownCapture}
       onMouseDownCapture={handleMouseDownCapture}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
